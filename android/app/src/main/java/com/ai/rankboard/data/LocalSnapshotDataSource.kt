@@ -1,5 +1,7 @@
 package com.ai.rankboard.data
 
+import java.util.concurrent.ConcurrentHashMap
+
 private val SEARCH_PUNCTUATION = Regex("[\\s_\\p{Pd}]+")
 
 private fun normalizeSearchKey(value: String?): String = java.text.Normalizer.normalize(
@@ -36,55 +38,75 @@ class LocalSnapshotDataSource private constructor(
 
     private val snapshot get() = snapshotProvider()
 
-    private data class SnapshotIndex(
-        val snapshot: Snapshot,
-        val enrichedEntriesByBoard: Map<String, List<EntryDto>>,
-        val entryIndexesByBoard: Map<String, Map<String, EntryDto>>,
-        val scoreBoundsByBoard: Map<String, Triple<Double?, Double?, Int>>,
-        val vendorOptionsByBoard: Map<String, List<String>>,
+    private data class BoardIndex(
+        val enrichedEntries: List<EntryDto>,
+        val entryIndexes: Map<String, EntryDto>,
+        val scoreBounds: Triple<Double?, Double?, Int>,
+        val vendorOptions: List<String>,
+    )
+
+    private data class ModelSearchIndex(
         val sortedModels: List<ModelDetailDto>,
         val lowerModelFields: Map<String, List<String>>,
         val normalizedModelFields: Map<String, List<String>>,
     )
 
-    @Volatile
-    private var cachedIndex: SnapshotIndex? = null
+    private class SnapshotIndexes(val snapshot: Snapshot) {
+        val boardIndexes = ConcurrentHashMap<String, BoardIndex>()
 
-    private fun index(): SnapshotIndex {
+        @Volatile
+        var modelSearchIndex: ModelSearchIndex? = null
+    }
+
+    @Volatile
+    private var cachedIndexes: SnapshotIndexes? = null
+
+    private fun indexes(): SnapshotIndexes {
         val current = snapshot
-        cachedIndex?.takeIf { it.snapshot === current }?.let { return it }
+        cachedIndexes?.takeIf { it.snapshot === current }?.let { return it }
         return synchronized(this) {
-            cachedIndex?.takeIf { it.snapshot === current } ?: buildIndex(current).also { cachedIndex = it }
+            cachedIndexes?.takeIf { it.snapshot === current }
+                ?: SnapshotIndexes(current).also { cachedIndexes = it }
         }
     }
 
-    private fun buildIndex(current: Snapshot): SnapshotIndex {
-        val enriched = current.entriesByBoard.mapValues { (_, entries) ->
-            entries.map { entry ->
-                val model = current.models[entry.slug] ?: return@map entry
-                entry.copy(
-                    vendor = entry.vendor?.takeIf { it.isNotBlank() } ?: model.vendor?.takeIf { it.isNotBlank() },
-                    paramsB = entry.paramsB ?: model.paramsB,
-                    license = entry.license?.takeIf { it.isNotBlank() } ?: model.license?.takeIf { it.isNotBlank() },
-                    contextWindow = entry.contextWindow?.takeIf { it.isNotBlank() }
-                        ?: model.contextWindow?.takeIf { it.isNotBlank() },
-                    releaseDate = entry.releaseDate ?: model.releaseDate,
-                    firstSeenAt = entry.firstSeenAt ?: model.firstSeenAt,
-                    sourceUrl = entry.sourceUrl?.takeIf { it.isNotBlank() } ?: model.sourceUrl,
-                )
-            }
+    private fun SnapshotIndexes.boardIndex(boardSlug: String): BoardIndex =
+        boardIndexes.computeIfAbsent(boardSlug) { buildBoardIndex(snapshot, it) }
+
+    private fun SnapshotIndexes.searchIndex(): ModelSearchIndex {
+        modelSearchIndex?.let { return it }
+        return synchronized(this) {
+            modelSearchIndex ?: buildModelSearchIndex(snapshot).also { modelSearchIndex = it }
         }
-        val entryIndexes = enriched.mapValues { (_, entries) -> entries.associateBy { it.slug } }
-        val bounds = enriched.mapValues { (_, entries) ->
-            val scores = entries.asSequence().mapNotNull { it.score }.toList()
-            Triple(scores.minOrNull(), scores.maxOrNull(), scores.size)
+    }
+
+    private fun buildBoardIndex(current: Snapshot, boardSlug: String): BoardIndex {
+        val enrichedEntries = current.entriesByBoard[boardSlug].orEmpty().map { entry ->
+            val model = current.models[entry.slug] ?: return@map entry
+            entry.copy(
+                vendor = entry.vendor?.takeIf { it.isNotBlank() } ?: model.vendor?.takeIf { it.isNotBlank() },
+                paramsB = entry.paramsB ?: model.paramsB,
+                license = entry.license?.takeIf { it.isNotBlank() } ?: model.license?.takeIf { it.isNotBlank() },
+                contextWindow = entry.contextWindow?.takeIf { it.isNotBlank() }
+                    ?: model.contextWindow?.takeIf { it.isNotBlank() },
+                releaseDate = entry.releaseDate ?: model.releaseDate,
+                firstSeenAt = entry.firstSeenAt ?: model.firstSeenAt,
+                sourceUrl = entry.sourceUrl?.takeIf { it.isNotBlank() } ?: model.sourceUrl,
+            )
         }
-        val vendors = enriched.mapValues { (_, entries) ->
-            entries.mapNotNull { it.vendor?.trim()?.takeIf(String::isNotBlank) }
+        val scores = enrichedEntries.asSequence().mapNotNull { it.score }.toList()
+        return BoardIndex(
+            enrichedEntries = enrichedEntries,
+            entryIndexes = enrichedEntries.associateBy { it.slug },
+            scoreBounds = Triple(scores.minOrNull(), scores.maxOrNull(), scores.size),
+            vendorOptions = enrichedEntries.mapNotNull { it.vendor?.trim()?.takeIf(String::isNotBlank) }
                 .distinctBy { it.lowercase() }
                 .sortedByDescending { it.length }
-                .take(40)
-        }
+                .take(40),
+        )
+    }
+
+    private fun buildModelSearchIndex(current: Snapshot): ModelSearchIndex {
         val models = current.models.values.sortedWith(
             compareBy<ModelDetailDto> { it.displayName.length }
                 .thenBy { it.displayName.lowercase() },
@@ -97,7 +119,7 @@ class LocalSnapshotDataSource private constructor(
             model.slug to listOf(model.displayName, model.vendor.orEmpty(), model.slug)
                 .map { it.lowercase(java.util.Locale.ROOT) }
         }
-        return SnapshotIndex(current, enriched, entryIndexes, bounds, vendors, models, lowerModelFields, normalizedModelFields)
+        return ModelSearchIndex(models, lowerModelFields, normalizedModelFields)
     }
 
     fun boards(): List<BoardDto> = snapshot.boards
@@ -120,15 +142,16 @@ class LocalSnapshotDataSource private constructor(
         periodDimension: String? = null,
         period: String? = null,
     ): List<String> {
-        val currentIndex = index()
+        val currentIndexes = indexes()
+        val boardIndex = currentIndexes.boardIndex(boardSlug)
         val baseEntries = if (periodDimension in Periods.supported && !period.isNullOrBlank()) {
-            currentIndex.enrichedEntriesByBoard[boardSlug].orEmpty()
+            boardIndex.enrichedEntries
                 .filter { Periods.matches(periodDimension!!, period, it.releaseDate) }
         } else {
-            currentIndex.enrichedEntriesByBoard[boardSlug].orEmpty()
+            boardIndex.enrichedEntries
         }
         if (periodDimension !in Periods.supported || period.isNullOrBlank()) {
-            return currentIndex.vendorOptionsByBoard[boardSlug].orEmpty()
+            return boardIndex.vendorOptions
         }
         return baseEntries
             .mapNotNull { it.vendor?.trim() }
@@ -155,9 +178,9 @@ class LocalSnapshotDataSource private constructor(
         period: String? = null,
         region: ModelRegion = ModelRegion.ALL,
     ): EntriesResponse? {
-        val currentIndex = index()
-        val board = currentIndex.snapshot.boards.firstOrNull { it.slug == boardSlug } ?: return null
-        val baseEntries = currentIndex.enrichedEntriesByBoard[boardSlug].orEmpty()
+        val currentIndexes = indexes()
+        val board = currentIndexes.snapshot.boards.firstOrNull { it.slug == boardSlug } ?: return null
+        val baseEntries = currentIndexes.boardIndex(boardSlug).enrichedEntries
         val filteredByPeriod = if (periodDimension in Periods.supported && !period.isNullOrBlank()) {
             baseEntries.filter { Periods.matches(periodDimension!!, period, it.releaseDate) }
         } else {
@@ -210,8 +233,8 @@ class LocalSnapshotDataSource private constructor(
     }
 
     fun modelDetail(slug: String): ModelDetailResponse? {
-        val currentIndex = index()
-        val current = currentIndex.snapshot
+        val currentIndexes = indexes()
+        val current = currentIndexes.snapshot
         val model = current.models[slug] ?: current.entriesByBoard.values.asSequence().flatten()
             .firstOrNull { it.slug == slug }?.let { entry -> ModelDetailDto(
                 slug = entry.slug, displayName = entry.displayName, vendor = entry.vendor,
@@ -219,8 +242,9 @@ class LocalSnapshotDataSource private constructor(
                 sourceUrl = entry.sourceUrl, releaseDate = entry.releaseDate,
             ) } ?: return null
         val scores = current.boards.mapNotNull { board ->
-            val entry = currentIndex.entryIndexesByBoard[board.slug]?.get(slug) ?: return@mapNotNull null
-            val bounds = currentIndex.scoreBoundsByBoard[board.slug] ?: Triple(null, null, 0)
+            val boardIndex = currentIndexes.boardIndex(board.slug)
+            val entry = boardIndex.entryIndexes[slug] ?: return@mapNotNull null
+            val bounds = boardIndex.scoreBounds
             ScoreDto(
                 boardSlug = board.slug,
                 boardName = board.name,
@@ -245,15 +269,15 @@ class LocalSnapshotDataSource private constructor(
 
     /** 取最近 N 天内发布了可靠发布日期的模型。 */
     fun recentlyReleasedModels(days: Int = 30, limit: Int = 12): List<EntryDto> {
-        val currentIndex = index()
-        val current = currentIndex.snapshot
+        val currentIndexes = indexes()
+        val current = currentIndexes.snapshot
         val generatedDate = current.generatedAt
             .take(10)
             .takeIf { it.isNotBlank() }
             ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
             ?: java.time.LocalDate.now()
         val cutoff = generatedDate.minusDays(days.toLong())
-        val overallBySlug = currentIndex.entryIndexesByBoard["overall"].orEmpty()
+        val overallBySlug = currentIndexes.boardIndex("overall").entryIndexes
         return current.models.values.mapNotNull { model ->
             val date = model.releaseDate?.take(10)?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
@@ -279,13 +303,13 @@ class LocalSnapshotDataSource private constructor(
 
     fun vendorModels(model: ModelDetailDto): List<ModelDetailDto> {
         val vendor = realVendorKey(model.vendor) ?: return emptyList()
-        return index().snapshot.models.values.filter {
+        return indexes().snapshot.models.values.filter {
             it.slug != model.slug && realVendorKey(it.vendor) == vendor
         }.distinctBy { it.slug }.sortedBy { it.displayName }.take(8)
     }
 
     fun modelOptions(query: String = ""): List<ModelDetailDto> {
-        val currentIndex = index()
+        val currentIndex = indexes().searchIndex()
         val raw = query.trim().lowercase(java.util.Locale.ROOT)
         if (raw.isEmpty()) return currentIndex.sortedModels.take(300)
         val normalized = normalizeSearchKey(raw)
