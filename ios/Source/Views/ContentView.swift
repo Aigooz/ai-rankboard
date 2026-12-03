@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var store = SnapshotStore()
     @StateObject private var favorites = FavoritesStore()
     @StateObject private var appUpdate = AppUpdateStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -34,6 +35,10 @@ struct ContentView: View {
         }
         .task {
             await appUpdate.checkIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await store.refreshIfForegroundDue() }
         }
         .alert(
             "发现新版本",

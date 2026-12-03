@@ -68,14 +68,13 @@ fun AboutScreen(onBack: () -> Unit) {
     val snapshot by app.snapshotStore.snapshotFlow.collectAsState()
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("关于") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "ABOUT / 关于",
+                title = "这款软件如何读榜",
+                subtitle = "独立、离线优先，保留每个来源自己的评测口径。",
+                onBack = onBack,
             )
         },
     ) { padding ->
@@ -83,7 +82,7 @@ fun AboutScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
@@ -163,7 +162,7 @@ private fun AboutGroup(
     content: @Composable () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {

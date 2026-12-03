@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 import yaml
 from bs4 import BeautifulSoup
 
+from .model_identity import canonical_model_slug
+
 AIDER_DATA_URL = "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml"
 EVALPLUS_DATA_URL = "https://raw.githubusercontent.com/evalplus/evalplus.github.io/master/results.json"
 BFCL_CSV_URL = "https://gorilla.cs.berkeley.edu/data_overall.csv"
@@ -27,6 +29,7 @@ TERMINAL_BENCH_SUBMISSIONS_API = (
     "contents/leaderboard/submissions"
 )
 OPENROUTER_RANKINGS_URL = "https://openrouter.ai/rankings"
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 
 def _percentage(value):
@@ -54,6 +57,75 @@ def _public_http_url(value):
             or url.username is not None or url.password is not None):
         return None
     return url.geturl()
+
+
+def parse_openrouter_catalog(payload) -> list[dict]:
+    """Parse public model metadata from OpenRouter's structured catalog.
+
+    The fetch time is deliberately not used as a release date. OpenRouter's
+    creation timestamp is catalog creation, not a model launch, so all release
+    dates remain null until separately evidenced.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValueError("OpenRouter catalog: expected data list")
+    parsed = []
+    seen_upstream = set()
+    seen_slugs = set()
+    for item in payload["data"]:
+        if not isinstance(item, dict):
+            continue
+        upstream = item.get("id")
+        name = item.get("name")
+        if not isinstance(upstream, str) or not upstream.strip():
+            continue
+        if not isinstance(name, str) or not name.strip():
+            continue
+        upstream = upstream.strip()
+        name = name.strip()
+        if upstream in seen_upstream:
+            raise ValueError("OpenRouter catalog: duplicate upstream id")
+        seen_upstream.add(upstream)
+        slug = canonical_model_slug(name, upstream)
+        if not slug:
+            continue
+        if slug in seen_slugs:
+            # A canonical model can be exposed through multiple provider ids.
+            # Keep one deterministic catalog row; persisted rows are audited
+            # separately by their stored provenance.
+            continue
+        seen_slugs.add(slug)
+        raw_context = item.get("context_length")
+        context = (
+            f"{raw_context:,}"
+            if isinstance(raw_context, int)
+            and not isinstance(raw_context, bool)
+            and raw_context > 0
+            else None
+        )
+        description = item.get("description")
+        source_url = _public_http_url(f"https://openrouter.ai/{upstream}")
+        parsed.append({
+            "slug": slug,
+            "display_name": name,
+            "upstream_id": upstream,
+            "vendor": upstream.split("/", 1)[0] if "/" in upstream else None,
+            "params_b": None,
+            "license": None,
+            "context_window": context,
+            "source_url": source_url,
+            "release_date": None,
+            "description": description.strip()
+            if isinstance(description, str) and description.strip()
+            else None,
+        })
+    if not parsed:
+        raise ValueError("OpenRouter catalog: no valid models")
+    return parsed
+
+
+async def fetch_openrouter_catalog(client, fetch_json):
+    payload = await fetch_json(client, OPENROUTER_MODELS_URL)
+    return parse_openrouter_catalog(payload)
 
 
 def _rank(rows):

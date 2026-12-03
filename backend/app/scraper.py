@@ -8,6 +8,7 @@ Columns are mapped by their localized header text, so CSS-hidden cells do not ma
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import re
 from typing import Any
 
@@ -605,7 +606,6 @@ async def fetch_board(
         )
         async with httpx.AsyncClient(follow_redirects=True) as client:
             html = await fetch_html(client, OPENROUTER_RANKINGS_URL)
-        from datetime import datetime, timezone
         rows, upstream_updated_at = parse_openrouter_rankings(
             html, today=datetime.now(timezone.utc).date()
         )
@@ -626,6 +626,14 @@ async def fetch_board(
     async with httpx.AsyncClient(follow_redirects=True) as client:
         html = await fetch_html(client, url)
     return BoardFetchResult(rows=parse_board(board, html))
+
+
+async def fetch_openrouter_catalog_models() -> list[dict]:
+    """Fetch OpenRouter's public model metadata without affecting scores."""
+    from .public_sources import fetch_openrouter_catalog
+
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        return await fetch_openrouter_catalog(client, fetch_json)
 
 
 # 用量榜是 div 结构而非表格，行首为名次 span；数值单元格靠 title 文本锚定。

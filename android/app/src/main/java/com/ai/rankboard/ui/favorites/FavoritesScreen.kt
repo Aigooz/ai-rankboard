@@ -18,9 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.ai.rankboard.RankboardApp
 import com.ai.rankboard.data.ModelDetailResponse
 import com.ai.rankboard.data.ScoreDto
+import com.ai.rankboard.ui.common.InlineIconAction
 import com.ai.rankboard.ui.common.VendorIcon
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -72,14 +74,13 @@ fun FavoritesScreen(onOpenModel: (String) -> Unit, onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("我的收藏") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "FAVORITES / 收藏",
+                title = "我的收藏",
+                subtitle = if (favorites.isEmpty()) "收藏只保存在本机，不上传云端。" else "${favorites.size} 个模型保存在本机。",
+                onBack = onBack,
             )
         },
     ) { padding ->
@@ -90,10 +91,51 @@ fun FavoritesScreen(onOpenModel: (String) -> Unit, onBack: () -> Unit) {
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "还没有收藏，去模型详情页点亮星标吧",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    ),
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp)
+                        .fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(24.dp),
+                            )
+                        }
+                        Text(
+                            "收藏夹还是空的",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "在模型详情页点亮星标，就能把模型集中到这里，离线也能快速回看。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Button(onClick = onBack) {
+                            Text("浏览榜单")
+                        }
+                    }
+                }
             }
             return@Scaffold
         }
@@ -101,7 +143,7 @@ fun FavoritesScreen(onOpenModel: (String) -> Unit, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(favorites, key = { it.modelSlug }) { fav ->
@@ -137,14 +179,17 @@ private fun FavoriteRow(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         tonalElevation = 1.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .clickable(
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onClick = onClick,
+                )
                 .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -170,14 +215,11 @@ private fun FavoriteRow(
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                IconButton(onClick = onRemove, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "取消收藏 $displayName",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                InlineIconAction(
+                    icon = Icons.Filled.Close,
+                    contentDescription = "取消收藏 $displayName",
+                    onClick = onRemove,
+                )
                 Text(
                     savedAtText,
                     style = MaterialTheme.typography.labelSmall,

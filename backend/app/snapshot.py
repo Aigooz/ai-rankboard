@@ -7,17 +7,23 @@ later hosted on any static file service for background updates.
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .boards import BOARD_BY_SLUG, LIVEBENCH
 from .db import get_conn, init_db
+from .hardware_catalog import build_hardware_snapshot
+from .model_identity import audit_model_identity
 from .store import HISTORY_LIMIT, HISTORY_ENTRY_LIMIT, clean_model_name
 from .trust import health_info, metric_info
 from .benchmark_references import HLE_REFERENCE
+from .upcoming_products import build_upcoming_snapshot
 
 SCHEMA_VERSION = 3
+MANIFEST_SCHEMA_VERSION = 1
 # 受众以国内为主，时间戳直接使用东八区，便于 App 端直接展示日期。
 CST = timezone(timedelta(hours=8))
 SOURCE = {
@@ -42,6 +48,57 @@ SOURCES = [
      "license": "Apache-2.0", "licenseUrl": "https://github.com/laude-institute/terminal-bench/blob/main/LICENSE"},
     {"id": "openrouter", "name": "OpenRouter", "url": "https://openrouter.ai/rankings"},
 ]
+
+
+def _model_snapshot_item(row) -> dict:
+    keys = set(row.keys())
+    first_seen_at = row["first_seen_at"]
+    catalog_source = row["catalog_source"] if "catalog_source" in keys else None
+    catalog_status = row["catalog_status"] if "catalog_status" in keys else None
+    has_scores = bool(row["has_scores"] if "has_scores" in keys else False)
+    return {
+        "slug": row["slug"],
+        "display_name": clean_model_name(row["display_name"]),
+        "vendor": row["vendor"],
+        "params_b": row["params_b"],
+        "license": row["license"],
+        "context_window": row["context_window"],
+        "source_url": row["source_url"],
+        "source_id": row["source_id"] if "source_id" in keys else None,
+        "upstream_id": row["upstream_id"] if "upstream_id" in keys else None,
+        "release_date": row["release_date"],
+        "release_date_source_url": row["release_date_source_url"],
+        "first_seen_at": first_seen_at,
+        "firstSeenAt": first_seen_at,
+        "catalog_source": catalog_source,
+        "catalogSource": catalog_source,
+        "catalog_status": catalog_status,
+        "catalogStatus": catalog_status,
+        "has_scores": has_scores,
+        "hasScores": has_scores,
+        "updated_at": row["updated_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def identity_audit(
+    snapshot: dict | None = None,
+    *,
+    records: list[dict] | None = None,
+) -> dict:
+    """Audit complete model rows; a snapshot is a projection, not the source.
+
+    The published ``models`` map is keyed by slug, so auditing it alone would
+    collapse duplicate rows and hide the exact conflicts this gate must block.
+    """
+    complete = audit_records() if records is None else records
+    return audit_model_identity(complete)
+
+
+def audit_records() -> list[dict]:
+    """Load every model row, preserving duplicates the slug map would collapse."""
+    with get_conn() as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM models").fetchall()]
 
 
 def build_snapshot() -> dict:
@@ -125,32 +182,27 @@ def build_snapshot() -> dict:
             # Old flat fields remain available; never expose raw legacy errors.
             board["last_error"] = board["health"]["error"]
 
+        model_rows = conn.execute(
+            f"""
+            SELECT m.*, EXISTS(
+                SELECT 1 FROM scores s
+                JOIN boards b ON b.slug=s.board_slug
+                WHERE s.model_slug=m.slug AND b.slug IN ({placeholders})
+            ) AS has_scores
+            FROM models m
+            WHERE COALESCE(m.catalog_status, '') <> 'removed'
+               OR EXISTS (
+                    SELECT 1 FROM scores s
+                    JOIN boards b ON b.slug=s.board_slug
+                    WHERE s.model_slug=m.slug AND b.slug IN ({placeholders})
+               )
+            ORDER BY m.slug
+            """,
+            current_slugs + current_slugs,
+        ).fetchall()
         models = {
-            row["slug"]: {
-                "slug": row["slug"],
-                "display_name": clean_model_name(row["display_name"]),
-                "vendor": row["vendor"],
-                "params_b": row["params_b"],
-                "license": row["license"],
-                "context_window": row["context_window"],
-                "source_url": row["source_url"],
-                "release_date": row["release_date"],
-                "release_date_source_url": row["release_date_source_url"],
-                "updated_at": row["updated_at"],
-            }
-            for row in conn.execute(
-                f"""
-                SELECT slug, display_name, vendor, params_b, license, context_window,
-                       source_url, release_date, release_date_source_url, updated_at
-                FROM models
-                WHERE slug IN (
-                    SELECT s.model_slug FROM scores s JOIN boards b ON b.slug=s.board_slug
-                    WHERE b.slug IN ({placeholders})
-                )
-                ORDER BY slug
-                """,
-                current_slugs,
-            )
+            row["slug"]: _model_snapshot_item(row)
+            for row in model_rows
         }
 
         entries = defaultdict(list)
@@ -158,14 +210,16 @@ def build_snapshot() -> dict:
             board["slug"]: json.loads(board.pop("score_metadata") or "{}")
             for board in boards
         }
-        query = """
+        query = f"""
             SELECT s.*, m.display_name, m.slug, m.vendor, m.params_b,
-                   m.license, m.context_window, m.release_date
+                   m.license, m.context_window, m.release_date,
+                   m.first_seen_at
             FROM scores s
             JOIN models m ON m.slug = s.model_slug
+            WHERE s.board_slug IN ({placeholders})
             ORDER BY s.board_slug, s.rank
         """
-        for row in conn.execute(query):
+        for row in conn.execute(query, current_slugs):
             item = dict(row)
             if item["board_slug"] not in history:
                 continue
@@ -177,6 +231,8 @@ def build_snapshot() -> dict:
                     "license": item["license"],
                     "context_window": item["context_window"],
                     "release_date": item["release_date"],
+                    "first_seen_at": item["first_seen_at"],
+                    "firstSeenAt": item["first_seen_at"],
                     "rank": item["rank"],
                     "score": item["score"],
                     "score_ci": item["score_ci"],
@@ -265,6 +321,8 @@ def build_snapshot() -> dict:
         },
         "dataStatus": build_data_status(boards),
     }
+    snapshot["hardware"] = build_hardware_snapshot()
+    snapshot["hardware"]["upcomingSignals"] = build_upcoming_snapshot()
     if usage:
         snapshot["usageRanking"] = usage
     if news:
@@ -315,13 +373,265 @@ def build_data_status(boards: list[dict]) -> dict:
     }
 
 
-def write_snapshot(path: Path) -> str:
+def business_fingerprint(snapshot: dict) -> str:
+    """Hash publishable business data, excluding capture and display-only times."""
+    source = {
+        key: value for key, value in snapshot.items()
+        if key not in {
+            "generatedAt",
+            "revision",
+            "publishedAt",
+            "businessFingerprint",
+            "identityAudit",
+            "dataStatus",
+        }
+    }
+    boards = []
+    for board in source.get("boards", []):
+        item = dict(board)
+        item.pop("health", None)
+        item.pop("last_attempt_at", None)
+        item.pop("last_success_at", None)
+        item.pop("last_status", None)
+        item.pop("last_error", None)
+        boards.append(item)
+    source["boards"] = boards
+    models = {}
+    for slug, model in source.get("models", {}).items():
+        item = dict(model)
+        item.pop("updated_at", None)
+        item.pop("updatedAt", None)
+        models[slug] = item
+    source["models"] = models
+    entries = {}
+    for slug, rows in source.get("entriesByBoard", {}).items():
+        entries[slug] = [
+            {
+                key: value for key, value in row.items()
+                if key not in {"fetched_at", "fetchedAt"}
+            }
+            for row in rows
+        ]
+    source["entriesByBoard"] = entries
+    history = {}
+    for slug, observations in source.get("historyByBoard", {}).items():
+        history[slug] = [
+            {
+                key: value for key, value in observation.items()
+                if key not in {"fetchedAt", "upstreamUpdatedAt", "entries"}
+            }
+            for observation in observations
+        ]
+    source["historyByBoard"] = history
+    hardware = source.get("hardware")
+    if isinstance(hardware, dict):
+        hardware = dict(hardware)
+        hardware.pop("generatedAt", None)
+        upcoming = hardware.get("upcomingSignals")
+        if isinstance(upcoming, dict):
+            upcoming = dict(upcoming)
+            upcoming.pop("generatedAt", None)
+            upcoming.pop("observedAt", None)
+            upcoming_sources = []
+            for item in upcoming.get("sources", []):
+                item = dict(item)
+                item.pop("checkedAt", None)
+                item.pop("lastSuccessAt", None)
+                upcoming_sources.append(item)
+            upcoming["sources"] = upcoming_sources
+            upcoming_signals = []
+            for item in upcoming.get("signals", []):
+                item = dict(item)
+                item.pop("fetchedAt", None)
+                # Freshness is a presentation label derived from wall-clock
+                # age. It must not create a new publication revision.
+                item.pop("freshness", None)
+                upcoming_signals.append(item)
+            upcoming["signals"] = upcoming_signals
+            hardware["upcomingSignals"] = upcoming
+        source["hardware"] = hardware
+    canonical = json.dumps(
+        source,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def build_status(snapshot: dict) -> dict:
+    audit = snapshot.get("identityAudit") or identity_audit(snapshot)
+    data_status = snapshot.get("dataStatus") or {}
+    return {
+        "schemaVersion": MANIFEST_SCHEMA_VERSION,
+        "generatedAt": snapshot.get("generatedAt"),
+        "publishedAt": snapshot.get("publishedAt") or snapshot.get("generatedAt"),
+        "dataStatus": data_status.get("status", "degraded"),
+        "revision": snapshot.get("revision"),
+        "businessFingerprint": snapshot.get("businessFingerprint"),
+        "dataStatusDetail": data_status,
+        "identityAudit": audit,
+    }
+
+
+def _snapshot_bytes(snapshot: dict) -> bytes:
+    return json.dumps(
+        snapshot,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _read_existing_snapshot(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) and value.get("schemaVersion") == 3 else None
+
+
+def _read_existing_bytes(paths: list[Path], snapshot: dict) -> bytes | None:
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            data = path.read_bytes()
+            decoded = json.loads(data.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if decoded == snapshot:
+            return data
+    return None
+
+
+def _same_core_snapshot(previous: dict | None, current: dict) -> bool:
+    if not previous:
+        return False
+    return business_fingerprint(previous) == business_fingerprint(current)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(build_snapshot(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    path.write_bytes(data)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def _checksum_bytes(path: Path, digest: str) -> bytes:
+    return (digest + "  " + path.name + "\n").encode("ascii")
+
+
+def write_artifacts(
+    path: Path,
+    *,
+    force: bool = False,
+    snapshot: dict | None = None,
+    audit: dict | None = None,
+) -> dict:
+    """Write the data snapshot, integrity files, manifest, and status.
+
+    If business data is unchanged, the existing main JSON bytes and generatedAt
+    are reused so clients can skip a needless download.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data_path = path.with_name("leaderboards.json")
+    previous = _read_existing_snapshot(path) or _read_existing_snapshot(data_path)
+    snapshot = snapshot if snapshot is not None else build_snapshot()
+    fingerprint = business_fingerprint(snapshot)
+    audit = audit or identity_audit(snapshot)
+    previous_audit = previous.get("identityAudit") if previous else None
+    audit_changed = bool(previous) and previous_audit != audit
+    same_core = not force and _same_core_snapshot(previous, snapshot)
+    if same_core and audit_changed:
+        same_core = False
+    if same_core:
+        if previous.get("businessFingerprint") is not None:
+            fingerprint = previous["businessFingerprint"]
+        snapshot["generatedAt"] = previous.get("generatedAt", snapshot["generatedAt"])
+        snapshot["revision"] = previous.get("revision", 1)
+        snapshot["publishedAt"] = previous.get("publishedAt", snapshot["generatedAt"])
+        snapshot["businessFingerprint"] = fingerprint
+        snapshot["identityAudit"] = previous_audit or audit
+        data = _read_existing_bytes([data_path, path], previous)
+        if data is None:
+            data = _snapshot_bytes(snapshot)
+    else:
+        snapshot["businessFingerprint"] = fingerprint
+        snapshot["identityAudit"] = audit
+        previous_revision = previous.get("revision") if previous else None
+        revision = (
+            previous_revision + 1 if isinstance(previous_revision, int) else 1
+        )
+        snapshot["revision"] = revision
+        snapshot["publishedAt"] = datetime.now(CST).isoformat(timespec="seconds")
+        data = _snapshot_bytes(snapshot)
+    revision = snapshot["revision"]
+    published_at = snapshot["publishedAt"]
     digest = hashlib.sha256(data).hexdigest()
-    path.with_suffix(path.suffix + ".sha256").write_text(digest + "  " + path.name + "\n", encoding="ascii")
-    return digest
+    generated_at = snapshot["generatedAt"]
+    _atomic_write(data_path, data)
+    _atomic_write(
+        data_path.with_suffix(data_path.suffix + ".sha256"),
+        _checksum_bytes(data_path, digest),
+    )
+    snapshot["identityAudit"] = audit
+    status_value = build_status(snapshot)
+    status_bytes = _snapshot_bytes(status_value)
+    status_digest = hashlib.sha256(status_bytes).hexdigest()
+    status_path = path.with_name("leaderboards.status.json")
+    _atomic_write(status_path, status_bytes)
+    _atomic_write(
+        status_path.with_suffix(status_path.suffix + ".sha256"),
+        _checksum_bytes(status_path, status_digest),
+    )
+    manifest = {
+        "schemaVersion": MANIFEST_SCHEMA_VERSION,
+        "revision": revision,
+        "businessFingerprint": fingerprint,
+        "dataSha256": digest,
+        "generatedAt": generated_at,
+        "publishedAt": published_at,
+        "dataUrl": "leaderboards.json",
+        "statusUrl": "leaderboards.status.json",
+        "statusSha256": status_digest,
+        "identityAudit": snapshot.get("identityAudit") or status_value["identityAudit"],
+    }
+    manifest_path = path.with_name("leaderboards.manifest.json")
+    manifest_bytes = _snapshot_bytes(manifest)
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    _atomic_write(manifest_path, manifest_bytes)
+    _atomic_write(
+        manifest_path.with_suffix(manifest_path.suffix + ".sha256"),
+        _checksum_bytes(manifest_path, manifest_digest),
+    )
+    return {
+        "digest": digest,
+        "revision": revision,
+        "businessFingerprint": fingerprint,
+        "statusSha256": status_digest,
+        "manifestSha256": manifest_digest,
+        "manifest": manifest,
+    }
+
+
+def write_snapshot(path: Path) -> str:
+    return write_artifacts(path)["digest"]
 
 
 def main() -> None:

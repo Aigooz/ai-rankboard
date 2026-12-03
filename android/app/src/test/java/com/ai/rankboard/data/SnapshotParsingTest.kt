@@ -54,6 +54,7 @@ class SnapshotParsingTest {
             "license": null,
             "context_window": null,
             "release_date": "2025-08-07",
+            "first_seen_at": "2025-08-01T12:00:00+00:00",
             "rank": 1,
             "score": 90.5,
             "weekly_change": "+17%",
@@ -75,7 +76,11 @@ class SnapshotParsingTest {
           "license": null,
           "context_window": null,
           "source_url": "https://modelsage.cn/model/gpt-4",
-          "release_date": "2025-08-07"
+          "release_date": "2025-08-07",
+          "first_seen_at": "2025-08-01T12:00:00+00:00",
+          "catalog_source": "catalog",
+          "catalog_status": "active",
+          "has_scores": true
         }
       }
     }
@@ -122,7 +127,14 @@ class SnapshotParsingTest {
             java.time.LocalDate.parse(upstream),
             java.time.LocalDate.parse(snapshot.generatedAt.take(10)),
         )
-        assertTrue(age in 0L..7L)
+        assertTrue("upstream date must not be in the future", age >= 0L)
+        if (age > 7L) {
+            val board = usageBoards.single()
+            assertEquals("error", board.health?.latestAttemptStatus)
+            assertTrue(board.health?.stale == true)
+            assertTrue(!board.health?.error.isNullOrBlank())
+            assertEquals(board.health?.lastSuccessAt, board.lastSuccessAt)
+        }
     }
 
     @Test
@@ -135,8 +147,31 @@ class SnapshotParsingTest {
         assertEquals(1, snapshot.entriesByBoard["overall"]?.size)
         assertEquals("GPT-4", snapshot.models["gpt-4"]?.displayName)
         assertEquals("2025-08-07", snapshot.entriesByBoard["overall"]?.first()?.releaseDate)
+        assertEquals(
+            "2025-08-01T12:00:00+00:00",
+            snapshot.entriesByBoard["overall"]?.first()?.firstSeenAt,
+        )
+        assertEquals("active", snapshot.models["gpt-4"]?.catalogStatus)
+        assertTrue(snapshot.models["gpt-4"]?.hasScores == true)
         assertEquals(90.5, snapshot.entriesByBoard["overall"]?.first()?.score!!, 0.001)
         assertEquals("+17%", snapshot.entriesByBoard["overall"]?.first()?.weeklyChange)
+    }
+
+    @Test
+    fun modelFieldsAcceptCamelCaseAliases() {
+        val camel = json
+            .replace("first_seen_at", "firstSeenAt")
+            .replace("catalog_source", "catalogSource")
+            .replace("catalog_status", "catalogStatus")
+            .replace("has_scores", "hasScores")
+        val snapshot = Gson().fromJson(camel, Snapshot::class.java)
+        val entry = snapshot.entriesByBoard["overall"]?.first()!!
+        val model = snapshot.models["gpt-4"]!!
+
+        assertEquals("2025-08-01T12:00:00+00:00", entry.firstSeenAt)
+        assertEquals("catalog", model.catalogSource)
+        assertEquals("active", model.catalogStatus)
+        assertTrue(model.hasScores)
     }
 
     @Test

@@ -1,10 +1,7 @@
 package com.ai.rankboard
 
 import android.os.Bundle
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,13 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -43,38 +39,46 @@ import androidx.navigation.compose.rememberNavController
 import com.ai.rankboard.ui.about.AboutScreen
 import com.ai.rankboard.ui.compare.CompareScreen
 import com.ai.rankboard.ui.detail.DetailScreen
+import com.ai.rankboard.ui.devices.DeviceScreen
 import com.ai.rankboard.ui.favorites.FavoritesScreen
 import com.ai.rankboard.ui.home.HomeScreen
+import com.ai.rankboard.ui.more.MoreScreen
 import com.ai.rankboard.ui.relay.RelayScreen
 import com.ai.rankboard.ui.select.SelectScreen
 import com.ai.rankboard.ui.settings.SettingsScreen
 import com.ai.rankboard.ui.theme.RankboardTheme
 import com.ai.rankboard.ui.trend.TrendScreen
 import com.ai.rankboard.ui.common.AppUpdateDialog
+import com.ai.rankboard.ui.common.RankboardBottomBar
+import com.ai.rankboard.ui.common.RankboardBottomTab
 import com.ai.rankboard.data.AppUpdateStatus
 import com.ai.rankboard.data.AppUpdateInfo
 import com.ai.rankboard.data.AppUpdateNotifier
 import com.ai.rankboard.data.AppUpdater
 import com.ai.rankboard.data.DownloadProgress
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-private data class TopLevelDestination(
-    val route: String,
-    val icon: ImageVector,
-    val label: String,
-)
-
 private val TOP_LEVEL_DESTINATIONS = listOf(
-    TopLevelDestination("home", Icons.Filled.Home, "榜单"),
-    TopLevelDestination("select", Icons.Filled.Savings, "选型"),
-    TopLevelDestination("compare", Icons.AutoMirrored.Filled.CompareArrows, "对比"),
-    TopLevelDestination("trends", Icons.AutoMirrored.Filled.TrendingUp, "趋势"),
-    TopLevelDestination("relay", Icons.Filled.Hub, "中转"),
-    TopLevelDestination("settings", Icons.Outlined.Settings, "设置"),
+    RankboardBottomTab("home", "榜单", Icons.Filled.BarChart),
+    RankboardBottomTab("select", "选型", Icons.Filled.Tune),
+    RankboardBottomTab("trends", "趋势", Icons.AutoMirrored.Filled.TrendingUp),
+    RankboardBottomTab("devices", "设备", Icons.Filled.Devices),
+    RankboardBottomTab("more", "工具", Icons.Filled.GridView),
 )
 
 class MainActivity : ComponentActivity() {
     private var notificationCheckRequest by mutableStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        val app = applicationContext as RankboardApp
+        val settings = app.settingsStore.settings.value
+        val url = settings.snapshotUrl.ifBlank { BuildConfig.SNAPSHOT_URL }
+        lifecycleScope.launch(Dispatchers.IO) {
+            app.snapshotStore.refreshIfForegroundDue(url)
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -144,21 +148,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val notificationPermissionLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission(),
-            ) {}
-
-            LaunchedEffect(Unit) {
-                if (
-                    (settings.updateReminders || settings.appUpdateReminders) &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-
             LaunchedEffect(pendingUpdate?.versionCode) {
                 updateMessage = ""
             }
@@ -175,27 +164,20 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
-                        if (currentRoute in TOP_LEVEL_DESTINATIONS.map { it.route }) {
-                            NavigationBar {
-                                TOP_LEVEL_DESTINATIONS.forEach { destination ->
-                                    NavigationBarItem(
-                                        selected = currentRoute == destination.route,
-                                        onClick = {
-                                            navController.navigate(destination.route) {
-                                                popUpTo(navController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        },
-                                        icon = {
-                                            Icon(destination.icon, contentDescription = destination.label)
-                                        },
-                                        label = { Text(destination.label) },
-                                    )
-                                }
-                            }
+                        if (TOP_LEVEL_DESTINATIONS.any { it.route == currentRoute }) {
+                            RankboardBottomBar(
+                                currentRoute = currentRoute,
+                                tabs = TOP_LEVEL_DESTINATIONS,
+                                onNavigate = { route ->
+                                    navController.navigate(route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                            )
                         }
                     },
                 ) { padding ->
@@ -207,9 +189,34 @@ class MainActivity : ComponentActivity() {
                         composable("home") {
                             HomeScreen(
                                 onOpenModel = { slug -> navController.navigate("model/$slug") },
+                                onOpenCompare = {
+                                    navController.navigate("compare") {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenFavorites = {
+                                    navController.navigate("favorites") {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 defaultTab = settings.defaultTab,
                                 compactList = settings.compactList,
                                 showOverview = settings.showOverview,
+                            )
+                        }
+                        composable("devices") {
+                            DeviceScreen(
+                                onBack = {},
+                                isRoot = true,
+                            )
+                        }
+                        composable("more") {
+                            MoreScreen(
+                                onOpenCompare = { navController.navigate("compare") },
+                                onOpenFavorites = { navController.navigate("favorites") },
+                                onOpenRelay = { navController.navigate("relay") },
+                                onOpenSettings = { navController.navigate("settings") },
+                                onOpenAbout = { navController.navigate("about") },
                             )
                         }
                         composable("settings") {
@@ -246,16 +253,20 @@ class MainActivity : ComponentActivity() {
                         composable("select") {
                             SelectScreen(
                                 onOpenModel = { slug -> navController.navigate("model/$slug") },
-                                onBack = { navController.popBackStack() },
+                                onBack = {},
+                                isRoot = true,
                             )
                         }
                         composable("relay") {
-                            RelayScreen()
+                            RelayScreen(
+                                onBack = { navController.popBackStack() },
+                            )
                         }
                         composable("trends") {
                             TrendScreen(
                                 onOpenModel = { slug -> navController.navigate("model/$slug") },
-                                onBack = { navController.popBackStack() },
+                                onBack = {},
+                                isRoot = true,
                             )
                         }
                     }

@@ -92,7 +92,16 @@ struct RankingsView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索模型名称")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !usageOnly { filterMenu }
+                    if !usageOnly {
+                        HStack(spacing: 14) {
+                            NavigationLink {
+                                DevicesView(store: store, embedsNavigation: false)
+                            } label: {
+                                Label("设备与芯片", systemImage: "iphone")
+                            }
+                            filterMenu
+                        }
+                    }
                 }
             }
             .refreshable {

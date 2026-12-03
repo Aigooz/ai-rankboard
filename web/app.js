@@ -1,6 +1,6 @@
 import { estimateBlendedPrice, rawPriceLabel, parameterLabel, textMetadata, detailDate, mergeModelMetadata, selectPriceRecord, scoreUnit, sameVendorModels, primaryDetailScore } from "./detail-presentation.mjs";
 import { createTranslator } from "./translation.mjs";
-import { matchesModelQuery, createModelQueryMatcher, normalizeModelSearch, articleUrl, loadComparison, saveComparison, historyComparable, loadFavorites, saveFavorites, toggleComparison, safeUrl, modelRegion, boardStatus, comparableEntries, metricExplanation } from "./ranking-core.mjs";
+import { matchesModelQuery, createModelQueryMatcher, normalizeModelSearch, articleUrl, loadComparison, saveComparison, historyComparable, loadFavorites, saveFavorites, toggleComparison, safeUrl, modelRegion, boardStatus, comparableEntries, metricExplanation, normalizeSnapshotManifest, manifestMatchesSnapshot, shouldRefreshOnResume, isSha256, compareSnapshotRevisions, isSnapshotOlder, cacheIntegrityMatches, decodeGithubContentsJson, normalizeSnapshotRevision, selectBestSnapshotManifest, snapshotSourcePriority } from "./ranking-core.mjs";
 let storage;
 try { storage = window.localStorage; } catch { /* private mode / policy */ }
 const favorites = loadFavorites(storage);
@@ -16,6 +16,20 @@ const SNAPSHOT_URLS = [
 ];
 
 const SNAPSHOT_TIMEOUT_MS = 12000;
+const MANIFEST_TIMEOUT_MS = 3500;
+const MANIFEST_GRACE_MS = 250;
+const SNAPSHOT_SOURCE_COOLDOWN_MS = 5 * 60 * 1000;
+const RESUME_REFRESH_MINUTES = 15;
+const SNAPSHOT_CACHE_NAME = "ai-rankboard-snapshot-v1";
+const SNAPSHOT_CACHE_DATA_URL = "https://ai-rankboard.local/leaderboards.json";
+const SNAPSHOT_CACHE_META_URL = "https://ai-rankboard.local/snapshot-meta.json";
+const SNAPSHOT_MANIFEST_URLS = SNAPSHOT_URLS.map((url) =>
+  url.replace(/leaderboards\.json(?=$|\?)/, "leaderboards.manifest.json")
+);
+
+let snapshotRefreshPromise = null;
+let lastSnapshotCheckAt = 0;
+const snapshotSourceHealth = new Map();
 
 const DIMENSIONS = [
   { slug: "overall", name: "综合" },
@@ -39,6 +53,93 @@ const SCENARIOS = [
   { dimension: "math", label: "数学" },
   { dimension: "multimodal", label: "视觉" },
   { dimension: "search", label: "搜索" },
+];
+
+const SOURCE_GUIDE = [
+  {
+    id: "modelsage",
+    name: "ModelSage",
+    short: "综合能力与场景榜",
+    tone: "teal",
+    description: "适合先做全局筛选：综合、代码、Agent、搜索、写作、速度与性价比等维度集中在一个入口。",
+    bestFor: "快速找候选、看场景差异",
+    dimensions: ["综合", "代码", "Agent", "搜索", "写作", "速度"],
+    primaryBoard: "overall",
+    url: "https://modelsage.cn/",
+  },
+  {
+    id: "arena",
+    name: "Arena",
+    short: "真实用户盲测偏好",
+    tone: "coral",
+    description: "用成对盲测反映用户偏好，适合回答‘大家实际更喜欢哪个回答’，不等同于静态题库分数。",
+    bestFor: "聊天体验、写作、视觉与搜索偏好",
+    dimensions: ["写作", "视觉", "搜索", "图像生成", "视频生成"],
+    primaryBoard: "arena-text",
+    url: "https://arena.ai/",
+  },
+  {
+    id: "artificial-analysis",
+    name: "Artificial Analysis",
+    short: "能力、价格与速度",
+    tone: "gold",
+    description: "适合做采购与工程决策：把质量、延迟、吞吐和成本放在同一张性能地图上，并结合行业资讯。",
+    bestFor: "成本、速度、服务商比较",
+    dimensions: ["价格", "速度", "综合能力"],
+    url: "https://artificialanalysis.ai/",
+  },
+  {
+    id: "livebench",
+    name: "LiveBench",
+    short: "动态题集与多能力",
+    tone: "blue",
+    description: "题集持续更新并按能力拆分，适合减少训练污染影响，观察推理、代码、研究和 Agent 的细分表现。",
+    bestFor: "严谨评测、分能力诊断",
+    dimensions: ["推理", "代码", "研究", "数据分析", "Agent"],
+    primaryBoard: "livebench-v2-overall",
+    url: "https://livebench.ai/",
+  },
+  {
+    id: "benchlm",
+    name: "BenchLM",
+    short: "千模千测的基准索引",
+    tone: "violet",
+    description: "以大量模型、基准与排名成绩做横向索引，并保留来源证据、价格、上下文与正面对比入口。",
+    bestFor: "查证据、专项基准、模型横评",
+    dimensions: ["基准索引", "来源证据", "价格 / 上下文"],
+    url: "https://benchlm.ai/",
+  },
+  {
+    id: "benchleader",
+    name: "BenchLeader",
+    short: "多维评分与模型横评",
+    tone: "indigo",
+    description: "把质量、速度、价格以及推理、代码、Agent、知识、多模态和人类偏好放在同一套横评页面里。",
+    bestFor: "多维横评、能力与成本权衡",
+    dimensions: ["推理", "代码", "Agent", "知识", "多模态", "人类偏好"],
+    url: "https://benchleader.com/",
+  },
+  {
+    id: "specialized",
+    name: "专项基准集合",
+    short: "代码、函数调用与终端 Agent",
+    tone: "orange",
+    description: "把 Aider、EvalPlus、SWE-bench、BFCL 和 Terminal-Bench 放在一起，适合验证具体工程任务，而不是寻找统一冠军。",
+    bestFor: "工程验收、工具调用",
+    dimensions: ["代码编辑", "函数调用", "终端 Agent"],
+    primaryBoard: "aider-polyglot",
+    url: "https://www.swebench.com/",
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    short: "真实调用热度",
+    tone: "green",
+    description: "观察聚合平台内的 token 使用趋势和周环比，回答‘市场最近在用什么’，不代表模型能力或全球份额。",
+    bestFor: "市场热度、生态采用",
+    dimensions: ["周 token", "周环比", "模型覆盖"],
+    url: "https://openrouter.ai/rankings",
+  },
 ];
 
 const VENDOR_COLORS = [
@@ -69,9 +170,12 @@ const state = {
   loading: true,
   dimension: "overall",
   board: "overall",
+  boardTab: "ranking",
   sourceId: "",
   query: "",
   usageQuery: "",
+  selectTab: "scenario",
+  trendsTab: "usage",
   sort: "rank",
   vendor: "",
   license: "",
@@ -80,22 +184,45 @@ const state = {
   favoritesOnly: false,
   comparison: loadComparison(storage),
   compareBoard: "overall",
+  deviceSection: "phones",
+  filtersOpen: false,
   notice: "",
+};
+
+const VIEW_META = {
+  leaderboard: { name: "发现", eyebrow: "MODEL INTELLIGENCE" },
+  select: { name: "选型", eyebrow: "MODEL FINDER" },
+  trends: { name: "趋势", eyebrow: "MARKET PULSE" },
+  devices: { name: "设备", eyebrow: "MOBILE INTELLIGENCE" },
+  sources: { name: "评价视角", eyebrow: "RANKING COMPASS" },
+  compare: { name: "模型对比", eyebrow: "SIDE BY SIDE" },
 };
 
 const app = document.getElementById("app");
 const modal = document.getElementById("model-modal");
 const modalContent = document.getElementById("modal-content");
 const modalTitle = document.getElementById("modal-title");
+const sidebar = document.getElementById("app-sidebar");
+const sidebarScrim = document.querySelector(".sidebar-scrim");
+const searchOverlay = document.getElementById("search-overlay");
+const searchInput = document.getElementById("global-search-input");
+const searchResults = document.getElementById("global-search-results");
 
 init();
 
 async function init() {
-  let previousView = parseHash().view;
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+  initAppShell();
+  initGlobalSearch();
+  const initialRoute = parseHash();
+  let previousView = initialRoute.view;
+  if (!initialRoute.slug) window.scrollTo({ top: 0, behavior: "instant" });
   let viewportWidth = window.innerWidth;
   window.addEventListener("hashchange", () => {
     const route = parseHash();
     closeReader();
+    closeGlobalSearch(false);
+    closeAppNav();
     if (route.view !== previousView) window.scrollTo({ top: 0, behavior: "instant" });
     previousView = route.view;
     if (!route.slug) closeModal();
@@ -116,29 +243,318 @@ async function init() {
 
   initReader();
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !searchOverlay.hidden) {
+      event.preventDefault();
+      closeGlobalSearch();
+      return;
+    }
+    if (event.key === "Escape" && sidebar.classList.contains("is-open")) {
+      event.preventDefault();
+      closeAppNav();
+      return;
+    }
     if (event.key === "Escape" && !modal.hidden) {
       closeModal();
       location.hash = "#/";
     }
   });
 
-  try {
-    state.snapshot = await loadSnapshot();
+  const cached = await readSnapshotCache();
+  if (cached) {
+    state.snapshot = cached.snapshot;
     state.loading = false;
     const route = parseHash();
     if (route.slug && findModel(route.slug)) openModal(route.slug);
     render();
-  } catch (error) {
-    state.loading = false;
-    state.error = error;
-    renderError(error);
+    refreshSnapshotInBackground();
+  } else {
+    try {
+      const loaded = await loadSnapshot(null);
+      if (loaded) {
+        applySnapshot(loaded);
+      } else {
+        throw new Error("无法加载榜单数据");
+      }
+    } catch (error) {
+      if (!state.snapshot) {
+        state.loading = false;
+        state.error = error;
+        renderError(error);
+      }
+    }
+  }
+
+  lastSnapshotCheckAt = Date.now();
+  document.addEventListener("visibilitychange", () => {
+    if (
+      document.visibilityState === "visible"
+      && shouldRefreshOnResume(lastSnapshotCheckAt, Date.now(), RESUME_REFRESH_MINUTES)
+    ) {
+      refreshSnapshotInBackground();
+    }
+  });
+  if (typeof window.setInterval === "function") {
+    window.setInterval(() => {
+      if (
+        document.visibilityState === "visible"
+        && shouldRefreshOnResume(lastSnapshotCheckAt, Date.now(), RESUME_REFRESH_MINUTES)
+      ) {
+        refreshSnapshotInBackground();
+      }
+    }, RESUME_REFRESH_MINUTES * 60000);
   }
 }
 
-async function loadSnapshot() {
+function applySnapshot(loaded) {
+  if (loaded.olderThanCurrent) return;
+  state.snapshot = loaded.snapshot;
+  state.loading = false;
+  state.error = null;
+  const route = parseHash();
+  if (route.slug && findModel(route.slug)) openModal(route.slug);
+  render();
+}
+
+function refreshSnapshotInBackground() {
+  if (snapshotRefreshPromise) return snapshotRefreshPromise;
+  snapshotRefreshPromise = (async () => {
+    const cached = await readSnapshotCache();
+    try {
+      const loaded = await loadSnapshot(cached);
+      if (loaded && isStrictlyNewerSnapshot(loaded, cached)) {
+        applySnapshot(loaded);
+      } else if (loaded && !loaded.fromCache && !cached) {
+        applySnapshot(loaded);
+      }
+    } catch {
+      // A background check failure must leave the last usable snapshot untouched.
+    } finally {
+      lastSnapshotCheckAt = Date.now();
+      snapshotRefreshPromise = null;
+    }
+  })();
+  return snapshotRefreshPromise;
+}
+
+async function loadSnapshot(cached = null) {
+  const manifest = await probeLatestManifest();
+  if (manifest) {
+    if (cached && isSnapshotOlder(manifest.revision, cached.revision, manifest.generatedAt, cached.snapshot.generatedAt)) {
+      return {
+        snapshot: cached.snapshot,
+        revision: cached.revision,
+        sha256: cached.sha256,
+        manifest: cached.manifest,
+        fromCache: true,
+        olderThanCurrent: true,
+      };
+    }
+    if (cached?.manifest && manifestMatchesSnapshot(manifest, cached.sha256)) {
+      return { snapshot: cached.snapshot, revision: manifest.revision, sha256: cached.sha256, fromCache: true };
+    }
+    const downloaded = await downloadManifestSnapshot(manifest, cached);
+    return newerSnapshotOnly(downloaded, cached);
+  }
+  const remoteHash = await probeLegacySnapshotHash();
+  if (cached) {
+    if (remoteHash === cached.sha256) {
+      return { ...cached, fromCache: true, manifest: cached.manifest || null };
+    }
+    if (!remoteHash) {
+      return { ...cached, fromCache: true, manifest: cached.manifest || null };
+    }
+    return newerSnapshotOnly(await loadLegacySnapshot(cached, remoteHash), cached);
+  }
+  if (!remoteHash) throw new Error("未取得发布哈希，拒绝未校验的整包快照");
+  return newerSnapshotOnly(await loadLegacySnapshot(cached, remoteHash), cached);
+}
+
+function newerSnapshotOnly(candidate, current) {
+  if (!candidate || !current) return candidate;
+  const comparison = compareSnapshotRevisions(candidate.revision, current.revision);
+  if (comparison < 0) return { ...current, fromCache: true, olderThanCurrent: true };
+  if (comparison === 0) {
+    const candidateTime = Date.parse(candidate.snapshot?.generatedAt || "");
+    const currentTime = Date.parse(current.snapshot?.generatedAt || "");
+    if (Number.isFinite(candidateTime) && Number.isFinite(currentTime) && candidateTime < currentTime) {
+      return { ...current, fromCache: true, olderThanCurrent: true };
+    }
+  }
+  return candidate;
+}
+
+async function probeLatestManifest() {
+  const candidates = [];
+  let pending = 0;
+  let done = false;
+  let hardStopTimer = null;
+  let graceTimer = null;
+  const discovered = new Promise((resolve) => {
+    const finish = () => {
+      if (!done) {
+        done = true;
+        clearTimeout(graceTimer);
+        resolve();
+      }
+    };
+    const finishIfDone = () => {
+      if (pending === 0) finish();
+    };
+    hardStopTimer = setTimeout(finish, MANIFEST_TIMEOUT_MS + MANIFEST_GRACE_MS);
+    for (const url of [...SNAPSHOT_MANIFEST_URLS].sort(
+      (left, right) => snapshotSourcePriority(left, location.href)
+        - snapshotSourcePriority(right, location.href),
+    )) {
+      const absoluteUrl = new URL(url, location.href).href;
+      const sourceKey = sourceHealthKey(absoluteUrl);
+      if (isSourceCoolingDown(sourceKey)) continue;
+      pending += 1;
+      (async () => {
+        try {
+          const response = /api\.github\.com/.test(absoluteUrl)
+            ? await fetchGithubContentsWithTimeout(absoluteUrl, MANIFEST_TIMEOUT_MS)
+            : await fetchJsonWithTimeout(absoluteUrl, MANIFEST_TIMEOUT_MS);
+          const manifest = normalizeSnapshotManifest(
+            response,
+            absoluteUrl.replace(/leaderboards\.manifest\.json(?=$|\?)/, "leaderboards.json"),
+          );
+          if (!manifest) throw new Error("manifest 格式无效");
+          candidates.push({ manifest, url: absoluteUrl });
+          markSnapshotSource(sourceKey, true);
+          if (snapshotSourcePriority(absoluteUrl, location.href) <= 2) {
+            if (graceTimer) clearTimeout(graceTimer);
+            graceTimer = setTimeout(finish, MANIFEST_GRACE_MS);
+          }
+        } catch {
+          markSnapshotSource(sourceKey, false);
+        } finally {
+          pending -= 1;
+          finishIfDone();
+        }
+      })().catch(() => {});
+    }
+    if (pending === 0) finish();
+  });
+  await discovered;
+  clearTimeout(hardStopTimer);
+  clearTimeout(graceTimer);
+  return selectBestSnapshotManifest(candidates, location.href);
+}
+
+function sourceHealthKey(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return String(url || "");
+  }
+}
+
+function isSourceCoolingDown(key) {
+  const entry = snapshotSourceHealth.get(key);
+  return !!entry && entry.until > Date.now();
+}
+
+function markSnapshotSource(key, ok) {
+  snapshotSourceHealth.set(key, {
+    until: ok ? 0 : Date.now() + SNAPSHOT_SOURCE_COOLDOWN_MS,
+  });
+}
+
+async function downloadManifestSnapshot(manifest, cached = null) {
+  // Hash verification proves consistency, not publisher identity. When an
+  // official manifest is available, do not let mirror payloads replace its
+  // bytes even if a mirror reproduces the same digest.
+  const errors = [];
+  const candidates = snapshotPayloadCandidates(manifest.dataUrl);
+  const attempts = candidates.map(async (url) => {
+    try {
+      const { snapshot, sha256 } = await fetchSnapshotBytes(url);
+      if (!sha256) throw new Error("浏览器不支持快照完整性校验");
+      if (!cacheIntegrityMatches(sha256, sha256, manifest.dataSha256, manifest)) {
+        throw new Error("快照校验失败");
+      }
+      if (!normalizeSnapshotRevision(snapshot.revision)
+          || compareSnapshotRevisions(snapshot.revision, manifest.revision) !== 0) {
+        throw new Error("快照修订号与 manifest 不一致");
+      }
+      if (
+        manifest.businessFingerprint
+        && snapshot.businessFingerprint
+        && String(manifest.businessFingerprint).toLowerCase()
+          !== String(snapshot.businessFingerprint).toLowerCase()
+      ) {
+        throw new Error("快照业务指纹与 manifest 不一致");
+      }
+      if (isSnapshotOlder(snapshot.revision, manifest.revision, snapshot.generatedAt, manifest.generatedAt)) {
+        throw new Error("快照修订号低于 manifest");
+      }
+      return { snapshot, sha256, url };
+    } catch (error) {
+      errors.push(error);
+      markSnapshotSource(sourceHealthKey(url), false);
+      throw error;
+    }
+  });
+  let downloaded;
+  try {
+    downloaded = await Promise.any(attempts);
+  } catch {
+    throw errors.at(-1) || new Error("无法下载已校验榜单");
+  }
+  markSnapshotSource(sourceHealthKey(downloaded.url), true);
+  if (cached && isSnapshotOlder(manifest.revision, cached.revision, manifest.generatedAt, cached.snapshot.generatedAt)) {
+    return {
+      snapshot: cached.snapshot,
+      revision: cached.revision,
+      sha256: cached.sha256,
+      manifest: cached.manifest,
+      fromCache: true,
+      olderThanCurrent: true,
+    };
+  }
+  const normalized = normalizeSnapshot(downloaded.snapshot);
+  await writeSnapshotCache(downloaded.snapshot, normalized, manifest, downloaded.sha256);
+  return {
+    snapshot: normalized,
+    revision: manifest.revision,
+    sha256: downloaded.sha256,
+    manifest,
+    fromCache: false,
+  };
+}
+
+function snapshotPayloadCandidates(dataUrl) {
+  const urls = [];
+  const add = (value) => {
+    if (value && !urls.includes(value)) urls.push(value);
+  };
+  add(dataUrl);
+  try {
+    const parsed = new URL(dataUrl);
+    if (parsed.hostname !== "raw.githubusercontent.com") return urls;
+    add(`https://gh-proxy.com/${parsed.href}`);
+    add(`https://ghfast.top/${parsed.href}`);
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length >= 4) {
+      add(`https://cdn.jsdelivr.net/gh/${parts[0]}/${parts[1]}@${parts[2]}/${parts.slice(3).join("/")}`);
+    }
+  } catch {
+    // The manifest normalizer already rejected unsafe or unresolvable URLs.
+  }
+  return urls;
+}
+
+async function loadLegacySnapshot(cached = null, expectedHash = "") {
   let lastError = null;
-  for (const url of SNAPSHOT_URLS) {
-    // 单个源卡住时不能拖垮整页：超时即切下一个源。
+  const urls = [...SNAPSHOT_URLS].map((url) => ({
+    url,
+    priority: snapshotSourcePriority(url, location.href),
+  }))
+    .filter(({ priority }) => priority <= 2)
+    .sort((left, right) => left.priority - right.priority);
+  for (const { url } of urls) {
+    const sourceKey = sourceHealthKey(url);
+    if (isSourceCoolingDown(sourceKey)) continue;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SNAPSHOT_TIMEOUT_MS);
     try {
@@ -148,16 +564,232 @@ async function loadSnapshot() {
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const snapshot = await response.json();
+      const bytes = await response.arrayBuffer();
+      const snapshot = JSON.parse(new TextDecoder().decode(bytes));
       if (snapshot?.schemaVersion !== 3 || !snapshot.entriesByBoard) throw new Error("快照格式不支持");
-      return normalizeSnapshot(snapshot);
+      const sha256 = await sha256Hex(bytes);
+      if (!sha256) throw new Error("浏览器不支持快照完整性校验");
+      if (!expectedHash) throw new Error("未取得发布哈希，拒绝未校验的整包快照");
+      if (sha256 !== expectedHash) throw new Error("快照校验失败");
+      const sameSourceHash = await probeLegacySnapshotHashFor(url);
+      if (!sameSourceHash) throw new Error("未取得同源发布哈希");
+      if (sameSourceHash !== sha256) throw new Error("快照校验失败");
+      if (cached && isSnapshotOlder(snapshot.revision, cached.revision, snapshot.generatedAt, cached.snapshot.generatedAt)) {
+        return {
+          snapshot: cached.snapshot,
+          revision: cached.revision,
+          sha256: cached.sha256,
+          manifest: cached.manifest,
+          fromCache: true,
+          olderThanCurrent: true,
+        };
+      }
+      const normalized = normalizeSnapshot(snapshot);
+      await writeSnapshotCache(snapshot, normalized, null, sha256);
+      markSnapshotSource(sourceKey, true);
+      return { snapshot: normalized, revision: snapshot.revision || snapshot.generatedAt || "", sha256, manifest: null, fromCache: false };
     } catch (error) {
       lastError = error;
+      markSnapshotSource(sourceKey, false);
     } finally {
       clearTimeout(timer);
     }
   }
   throw lastError || new Error("无法加载榜单数据");
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchGithubContentsWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: { Accept: "application/vnd.github.raw+json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return decodeGithubContentsJson(await response.json());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeLegacySnapshotHashFor(snapshotUrl) {
+  try {
+    const response = await fetchTextWithTimeout(
+      snapshotUrl.replace(/leaderboards\.json(?=$|\?)/, "leaderboards.json.sha256"),
+      MANIFEST_TIMEOUT_MS,
+      { Accept: "text/plain, application/vnd.github.raw" },
+    );
+    const hash = String(response || "").trim().split(/\s+/)[0].toLowerCase();
+    return isSha256(hash) ? hash : "";
+  } catch {
+    return "";
+  }
+}
+
+async function probeLegacySnapshotHash() {
+  const ordered = [...SNAPSHOT_URLS].map((url) => ({
+    url,
+    priority: snapshotSourcePriority(url, location.href),
+  }))
+    .filter(({ priority }) => priority <= 2)
+    .sort((left, right) => left.priority - right.priority);
+  for (const { url } of ordered) {
+    const sourceKey = sourceHealthKey(url);
+    if (isSourceCoolingDown(sourceKey)) continue;
+    try {
+      const response = await fetchTextWithTimeout(
+        url.replace(/leaderboards\.json(?=$|\?)/, "leaderboards.json.sha256"),
+        MANIFEST_TIMEOUT_MS,
+        { Accept: "text/plain, application/vnd.github.raw" },
+      );
+      const hash = String(response || "").trim().split(/\s+/)[0].toLowerCase();
+      if (!isSha256(hash)) {
+        markSnapshotSource(sourceKey, false);
+        continue;
+      }
+      markSnapshotSource(sourceKey, true);
+      return hash;
+    } catch {
+      markSnapshotSource(sourceKey, false);
+      continue;
+    }
+  }
+  return "";
+}
+
+async function fetchTextWithTimeout(url, timeoutMs, headers = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers,
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchSnapshotBytes(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SNAPSHOT_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: { Accept: "application/vnd.github.raw+json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const bytes = await response.arrayBuffer();
+    const snapshot = JSON.parse(new TextDecoder().decode(bytes));
+    if (snapshot?.schemaVersion !== 3 || !snapshot.entriesByBoard) throw new Error("快照格式不支持");
+    return { snapshot, sha256: await sha256Hex(bytes) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sha256Hex(bytes) {
+  if (!globalThis.crypto?.subtle) return "";
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+function cacheStorageAvailable() {
+  return typeof caches !== "undefined" && typeof Response !== "undefined";
+}
+
+async function readSnapshotCache() {
+  if (!cacheStorageAvailable()) return null;
+  try {
+    const cache = await caches.open(SNAPSHOT_CACHE_NAME);
+    const [dataResponse, metaResponse] = await Promise.all([
+      cache.match(SNAPSHOT_CACHE_DATA_URL),
+      cache.match(SNAPSHOT_CACHE_META_URL),
+    ]);
+    if (!dataResponse || !metaResponse) return null;
+    const meta = await metaResponse.json();
+    // Clone before consuming the body: Response.clone() is only valid while the
+    // original body is still unread.
+    const cachedBytes = await dataResponse.clone().arrayBuffer();
+    const snapshot = JSON.parse(new TextDecoder().decode(cachedBytes));
+    if (snapshot?.schemaVersion !== 3 || !snapshot.entriesByBoard || !isSha256(meta.sha256)) return null;
+    const cachedHash = await sha256Hex(cachedBytes);
+    const sourceSha256 = String(meta.sourceSha256 || meta.sha256).trim().toLowerCase();
+    const manifest = normalizeSnapshotManifest(meta.manifest);
+    if (!cacheIntegrityMatches(cachedHash, meta.sha256, sourceSha256, manifest)) return null;
+    return {
+      snapshot: normalizeSnapshot(snapshot),
+      sha256: sourceSha256,
+      revision: manifest?.revision || snapshot.revision || snapshot.generatedAt || "",
+      manifest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeSnapshotCache(snapshot, normalized, manifest, sha256) {
+  if (!cacheStorageAvailable() || !isSha256(sha256)) return;
+  try {
+    const cache = await caches.open(SNAPSHOT_CACHE_NAME);
+    const serialized = JSON.stringify(normalized);
+    const serializedHash = await sha256Hex(new TextEncoder().encode(serialized));
+    if (!serializedHash) return;
+    const metadata = new Response(JSON.stringify({
+      sha256: serializedHash,
+      sourceSha256: sha256,
+      manifest,
+      revision: manifest?.revision || normalized.generatedAt || "",
+      cachedAt: new Date().toISOString(),
+    }), {
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+    // Delete metadata before replacing the bytes, then write it last. A tab
+    // interrupted between puts therefore sees an incomplete pair on next read
+    // rather than a new payload paired with stale metadata.
+    await cache.delete(SNAPSHOT_CACHE_META_URL);
+    await cache.put(SNAPSHOT_CACHE_DATA_URL, new Response(serialized, {
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    }));
+    await cache.put(SNAPSHOT_CACHE_META_URL, metadata);
+  } catch {
+    // Cache Storage can be unavailable in private mode or full quota. The live
+    // snapshot remains usable even when persistence fails.
+  }
+}
+
+function isStrictlyNewerSnapshot(candidate, current) {
+  if (!candidate) return false;
+  if (!current) return true;
+  if (candidate.olderThanCurrent) return false;
+  const comparison = compareSnapshotRevisions(candidate.revision, current.revision);
+  if (comparison !== 0) return comparison > 0;
+  const candidateTime = Date.parse(candidate.snapshot?.generatedAt || "");
+  const currentTime = Date.parse(current.snapshot?.generatedAt || "");
+  return Number.isFinite(candidateTime) && Number.isFinite(currentTime)
+    && candidateTime > currentTime;
 }
 
 function normalizeSnapshot(snapshot) {
@@ -208,6 +840,7 @@ function normalizeSnapshot(snapshot) {
         publishedAt: article.published_at,
       })),
     } : null,
+    hardware: snapshot.hardware || null,
   };
   normalized.boardBySlug = Object.fromEntries(normalized.boards.map((board) => [board.slug, board]));
   normalized.scoreRanges = Object.fromEntries(Object.entries(entriesByBoard).map(([slug, entries]) => {
@@ -264,7 +897,9 @@ function parseHash() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [path, slug] = hash.split("/");
   if (path === "trends") return { view: "trends" };
+  if (path === "devices") return { view: "devices" };
   if (path === "select") return { view: "select" };
+  if (path === "sources") return { view: "sources" };
   if (path === "compare") return { view: "compare" };
   if (path === "model" && slug) return { view: "leaderboard", slug: decodeURIComponent(slug) };
   return { view: "leaderboard" };
@@ -273,16 +908,25 @@ function parseHash() {
 function render() {
   if (state.loading || !state.snapshot) return;
   const route = parseHash();
-  document.querySelectorAll(".app-nav a").forEach((node) => {
-    node.classList.toggle("active", node.dataset.view === route.view);
-  });
+  markActiveNavigation(route.view);
   renderDataMeta();
   if (route.slug && findModel(route.slug)) openModal(route.slug);
-  if (route.view === "compare") { app.innerHTML = comparisonTemplate(); bindComparison(); return; }
+  if (route.view === "compare") {
+    closeModal();
+    app.innerHTML = comparisonTemplate();
+    bindComparison();
+    return;
+  }
 
   if (route.view === "trends") {
     app.innerHTML = trendsTemplate();
     bindTrends();
+    return;
+  }
+
+  if (route.view === "devices") {
+    app.innerHTML = devicesTemplate();
+    bindDevices();
     return;
   }
 
@@ -292,13 +936,234 @@ function render() {
     return;
   }
 
+  if (route.view === "sources") {
+    app.innerHTML = sourcesTemplate();
+    bindSources();
+    return;
+  }
+
   app.innerHTML = leaderboardTemplate();
   bindLeaderboard();
 }
 
+function markActiveNavigation(view) {
+  const active = view === "leaderboard" ? "leaderboard" : view;
+  const dimensions = Object.fromEntries(DIMENSIONS.map((dimension) => [dimension.slug, dimension.name]));
+  if (["leaderboard", "select", "trends", "devices", "sources", "compare"].includes(active)) {
+    const name = VIEW_META[active]?.name || VIEW_META.leaderboard.name;
+    const eyebrow = active === "leaderboard"
+      ? `DISCOVER / ${dimensions[state.dimension] || "综合"}`
+      : VIEW_META[active]?.eyebrow || VIEW_META.leaderboard.eyebrow;
+    const currentName = document.getElementById("current-view-name");
+    const currentEyebrow = document.getElementById("current-view-eyebrow");
+    if (currentName) currentName.textContent = name;
+    if (currentEyebrow) currentEyebrow.textContent = eyebrow;
+  }
+  document.querySelectorAll("[data-view]").forEach((node) => {
+    node.classList.toggle("active", node.dataset.view === active);
+    if (node.closest("nav")) {
+      if (node.dataset.view === active) node.setAttribute("aria-current", "page");
+      else node.removeAttribute("aria-current");
+    }
+  });
+  document.body.dataset.view = active;
+  renderCompareTray();
+}
+
+function initAppShell() {
+  document.querySelectorAll("[data-nav-open]").forEach((node) => {
+    node.addEventListener("click", openAppNav);
+  });
+  document.querySelectorAll("[data-nav-close]").forEach((node) => {
+    node.addEventListener("click", closeAppNav);
+  });
+  document.querySelector("[data-clear-compare]")?.addEventListener("click", () => {
+    state.comparison = [];
+    state.notice = "";
+    saveComparison(storage, state.comparison);
+    renderCompareTray();
+    if (parseHash().view === "compare") render();
+  });
+  renderCompareTray();
+}
+
+function openAppNav() {
+  sidebar.classList.add("is-open");
+  document.body.classList.add("nav-open");
+  const trigger = document.querySelector("[data-nav-open]");
+  trigger?.setAttribute("aria-expanded", "true");
+  sidebar.querySelector(".sidebar-close")?.focus();
+}
+
+function closeAppNav() {
+  sidebar.classList.remove("is-open");
+  document.body.classList.remove("nav-open");
+  document.querySelectorAll("[data-nav-open]").forEach((node) => node.setAttribute("aria-expanded", "false"));
+}
+
+function initGlobalSearch() {
+  document.querySelectorAll("[data-search-open]").forEach((node) => {
+    node.addEventListener("click", openGlobalSearch);
+  });
+  document.querySelectorAll("[data-search-close]").forEach((node) => {
+    node.addEventListener("click", () => closeGlobalSearch());
+  });
+  searchInput.addEventListener("input", () => renderGlobalSearch(searchInput.value));
+  searchInput.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusSearchResult(1);
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const first = searchResults.querySelector("[data-search-model]");
+      if (first) openSearchModel(first.dataset.searchModel);
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeGlobalSearch();
+    }
+  });
+  searchOverlay.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const focusable = [...searchOverlay.querySelectorAll("input, button, [data-search-model]")]
+      .filter((node) => !node.disabled && node.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openGlobalSearch();
+    }
+  });
+}
+
+function openGlobalSearch() {
+  searchOverlay.hidden = false;
+  document.body.style.overflow = "hidden";
+  closeAppNav();
+  renderGlobalSearch(searchInput.value);
+  requestAnimationFrame(() => searchInput.focus());
+}
+
+function closeGlobalSearch(restoreFocus = true) {
+  if (searchOverlay.hidden) return;
+  searchOverlay.hidden = true;
+  document.body.style.overflow = modal.hidden ? "" : "hidden";
+  if (restoreFocus) document.querySelector("[data-search-open]")?.focus({ preventScroll: true });
+}
+
+function renderGlobalSearch(query = "") {
+  if (!state.snapshot) {
+    searchResults.innerHTML = `<p class="search-empty">正在加载模型数据…</p>`;
+    return;
+  }
+  const matcher = createModelQueryMatcher(query);
+  const seen = new Set();
+  const models = [...Object.values(state.snapshot.models), ...state.snapshot.modelCatalog]
+    .filter((model) => model?.slug && !seen.has(model.slug) && seen.add(model.slug))
+    .filter((model) => matcher(String(model.displayName || model.display_name || model.slug), model.vendor, model.slug))
+    .sort((a, b) => [
+      String(b.displayName || b.display_name || "").localeCompare(String(a.displayName || a.display_name || ""), "zh-CN"),
+    ])
+    .slice(0, 12);
+  if (!models.length) {
+    searchResults.innerHTML = `<p class="search-empty">没有找到匹配的模型。<small>可以试试模型全名、厂商或 slug。</small></p>`;
+    return;
+  }
+  searchResults.innerHTML = models.map((model) => {
+    const record = state.snapshot.entriesByModel[model.slug]?.[0]?.entry;
+    const displayName = model.displayName || model.display_name || record?.displayName || model.slug;
+    const vendor = model.vendor || record?.vendor || "厂商未提供";
+    const score = primaryDetailScore((state.snapshot.entriesByModel[model.slug] || []).map(({ boardSlug, entry }) => {
+      const board = state.snapshot.boardBySlug[boardSlug];
+      const range = state.snapshot.scoreRanges[boardSlug] || {};
+      return {
+        boardSlug,
+        dimension: board?.dimension || boardSlug,
+        boardName: board?.name || boardSlug,
+        rank: entry.rank,
+        score: Number.isFinite(entry.score) ? entry.score : null,
+        unit: scoreUnit(board),
+        scoreMin: range.min,
+        scoreMax: range.max,
+      };
+    }));
+    return `
+      <button class="global-search-result" type="button" role="option" data-search-model="${escapeAttr(model.slug)}">
+        ${vendorIcon(vendor)}
+        <span class="search-result-copy"><strong>${escapeHtml(displayName)}</strong><small>${escapeHtml(vendor)}</small></span>
+        <span class="search-result-score">${score ? `<b>${escapeHtml(score.score ?? "—")}</b><small>${escapeHtml(score.boardName || "本榜")}</small>` : `<b>OPEN</b><small>查看资料</small>`}</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </button>
+    `;
+  }).join("");
+  searchResults.querySelectorAll("[data-search-model]").forEach((node) => {
+    node.addEventListener("click", () => openSearchModel(node.dataset.searchModel));
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openSearchModel(node.dataset.searchModel);
+      }
+    });
+  });
+}
+
+function focusSearchResult(direction) {
+  const items = [...searchResults.querySelectorAll("[data-search-model]")];
+  if (items.length) items[direction > 0 ? 0 : items.length - 1].focus();
+}
+
+function openSearchModel(slug) {
+  if (!slug) return;
+  closeGlobalSearch(false);
+  location.hash = `#/model/${encodeURIComponent(slug)}`;
+  openModal(slug);
+}
+
+function renderCompareTray() {
+  const tray = document.getElementById("compare-tray");
+  if (!tray) return;
+  const selected = state.comparison || [];
+  tray.hidden = selected.length === 0 || state.loading || !state.snapshot;
+  document.documentElement.classList.toggle("has-saved-comparison", !tray.hidden);
+  document.getElementById("compare-tray-count").textContent = `${selected.length}/4`;
+  document.getElementById("sidebar-compare-count").textContent = String(selected.length);
+  document.getElementById("compare-tray-models").innerHTML = selected.map((slug) => {
+    const record = state.snapshot?.entriesByModel?.[slug]?.[0]?.entry;
+    const model = state.snapshot?.models?.[slug];
+    const name = model?.displayName || record?.displayName || slug;
+    return `<span title="${escapeAttr(name)}">${escapeHtml(name)}</span>`;
+  }).join("");
+}
+
 function renderDataMeta() {
   const generated = formatDate(state.snapshot.generatedAt);
-  document.getElementById("data-meta").textContent = `快照生成：${generated} · 来源：${(state.snapshot.sources || []).map(x => x.name || x.id).filter(Boolean).join(" / ") || state.snapshot.source?.name || "见各榜单"}`;
+  const sourceNames = (state.snapshot.sources || []).map(x => x.name || x.id).filter(Boolean);
+  document.getElementById("data-meta").textContent = `快照生成：${generated} · 来源：${sourceNames.join(" / ") || state.snapshot.source?.name || "见各榜单"}`;
+  const date = document.getElementById("sidebar-date");
+  const sources = document.getElementById("sidebar-source-count");
+  const topbar = document.getElementById("topbar-snapshot");
+  if (date) date.textContent = `数据更新 ${generated}`;
+  if (sources) sources.textContent = `${formatNumber(state.snapshot.boards?.length || 0)} 个榜单 · ${formatNumber(sourceNames.length)} 个来源`;
+  if (topbar) topbar.textContent = `快照 ${generated}`;
+  renderCompareTray();
+}
+
+function uniqueSnapshotModelCount() {
+  return new Set([
+    ...Object.keys(state.snapshot.models || {}),
+    ...Object.keys(state.snapshot.entriesByModel || {}),
+  ]).size;
 }
 
 function vendorIcon(vendor) {
@@ -361,7 +1226,6 @@ function leaderboardTemplate() {
   const entries = filteredEntries();
   const generated = formatDate(state.snapshot.generatedAt);
   const overview = leaderboardOverview();
-  const livebenchRelease = livebenchReleaseLabel();
   const currentBoard = state.snapshot.boardBySlug[state.board] || {};
   const currentSource = currentBoard.source
     || (state.snapshot.sources || []).find((source) => source.id === currentBoard.sourceId)
@@ -371,138 +1235,224 @@ function leaderboardTemplate() {
   const currentVersion = currentBoard.evaluation?.version || currentBoard.release;
   const currentSuccess = currentHealth.lastSuccessAt || currentBoard.lastSuccessAt;
   const currentStatus = boardStatus(currentBoard);
+  const hasActiveFilters = state.query || state.vendor || state.license || state.region || state.favoritesOnly;
+  const activeDimension = DIMENSIONS.find((item) => item.slug === state.dimension);
+  const boardTab = ["ranking", "context", "history", "analysis"].includes(state.boardTab)
+    ? state.boardTab
+    : "ranking";
 
   return `
-    <div class="view-header">
-      <div>
-        <h1>模型排行</h1>
-        <p id="result-summary" aria-live="polite">显示 ${formatNumber(entries.length)} 个模型 · ${formatNumber(state.snapshot.entriesByBoard[state.board]?.length || 0)} 条榜单记录</p>
+    <header class="workspace-head discovery-head">
+      <div class="workspace-head-copy">
+        <span class="workspace-eyebrow">DISCOVER / ${escapeHtml(activeDimension?.name || "模型")}</span>
+        <h1>模型情报，先看清尺子</h1>
+        <p>同一榜内比较能力、成本与速度；不把不同来源的分数压成一个总分。</p>
       </div>
-      <div class="freshness compact-freshness">快照生成 ${generated}</div>
-    </div>
-    <div class="dimension-tabs" role="tablist" aria-label="榜单维度">
-      ${DIMENSIONS.map((dimension) => `
-        <button class="chip ${dimension.slug === state.dimension ? "active" : ""}" type="button" data-dimension="${dimension.slug}">
-          ${dimension.name}
-        </button>
-      `).join("")}
-    </div>
-    ${sourceOptions(state.snapshot.boards.filter((board) => board.dimension === state.dimension))}
-    ${boards.length > 1 ? `
-      <div class="dimension-tabs" aria-label="具体榜单">
-        ${boards.map((board) => `
-          <button class="chip ${board.slug === state.board ? "active" : ""}" type="button" data-board="${board.slug}">
-            ${escapeHtml(board.name)}
+      <div class="workspace-head-meta">
+        <span><b>${formatNumber(state.snapshot.boards?.length || 0)}</b> 个榜单</span>
+        <span><b>${formatNumber(uniqueSnapshotModelCount())}</b> 个模型</span>
+        <span>快照 ${escapeHtml(generated)}</span>
+      </div>
+    </header>
+
+    <div class="discovery-layout">
+      <aside class="discovery-rail" aria-label="榜单浏览">
+        <div class="rail-heading">
+          <span>发现方式</span>
+          <button class="rail-filter-button" type="button" data-filter-toggle aria-label="打开筛选" aria-expanded="${state.filtersOpen}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+            <span>筛选</span>
+            ${hasActiveFilters ? `<i aria-hidden="true"></i>` : ""}
           </button>
-        `).join("")}
-      </div>
-    ` : ""}
-    <section class="board-context" aria-label="当前榜单信息">
-      <div class="board-context-heading">
-        <div>
-          <span class="board-context-eyebrow">当前榜单</span>
-          <h2>${escapeHtml(currentBoard.name || state.board)}</h2>
         </div>
-        <div class="board-context-source">
-          <span>${escapeHtml(currentSource.name || currentBoard.sourceId || "来源未分类")}</span>
-          ${currentStatus.stale || !currentSuccess ? `<span class="status-badge">${escapeHtml(!currentSuccess ? "抓取时间未知" : "缓存可能过期")}</span>` : ""}
-          ${currentHealth.latestAttemptStatus === "error" ? `<span class="status-badge status-badge-failed">最近抓取失败</span>` : ""}
+        <div class="dimension-nav" role="tablist" aria-label="榜单维度">
+          ${DIMENSIONS.map((dimension) => {
+            const count = state.snapshot.boards.filter((board) => board.dimension === dimension.slug && !board.historical).length;
+            return `
+              <button class="${dimension.slug === state.dimension ? "active" : ""}" type="button" role="tab" aria-selected="${dimension.slug === state.dimension}" data-dimension="${dimension.slug}">
+                <span>${escapeHtml(dimension.name)}</span>
+                <b>${formatNumber(count)}</b>
+              </button>
+            `;
+          }).join("")}
         </div>
-      </div>
-      <dl class="board-context-facts">
-        <div><dt>指标单位</dt><dd>${escapeHtml(currentMetric.unit || "来源未定义")}</dd></div>
-        <div><dt>评测版本</dt><dd>${escapeHtml(currentVersion || "未提供")}</dd></div>
-        <div><dt>榜单记录</dt><dd>${formatNumber(state.snapshot.entriesByBoard[state.board]?.length || 0)}</dd></div>
-        <div><dt>最近成功抓取</dt><dd>${escapeHtml(currentSuccess ? fullTime(currentSuccess) : "未提供")}</dd></div>
-      </dl>
-      <p class="board-context-note"><strong>指标口径：</strong>${escapeHtml(metricExplanation(currentBoard))} <span>抓取时间只表示本应用取得数据的时间，不代表上游刚刚更新。</span></p>
-    </section>
-    ${boardInfo(state.board)}
-    ${benchmarkReferenceTemplate(state.board)}
-    ${selectionToolbar()}
-    <div class="control-panel">
-      <label class="search-field">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
-        <input id="search-input" type="search" value="${escapeAttr(state.query)}" aria-label="搜索模型、厂商或 slug" placeholder="搜索模型、厂商或 slug" autocomplete="off">
-      </label>
-      <select id="sort-select" aria-label="排序方式">
-        <option value="rank" ${state.sort === "rank" ? "selected" : ""}>按名次</option>
-        <option value="score" ${state.sort === "score" ? "selected" : ""}>按分数</option>
-        <option value="price" ${state.sort === "price" ? "selected" : ""}>按价格</option>
-        <option value="release" ${state.sort === "release" ? "selected" : ""}>按上新</option>
-      </select>
-      <select id="vendor-select" aria-label="厂商筛选">
-        ${vendorOptions()}
-      </select>
-      <select id="region-select" aria-label="开发者归属筛选"><option value="">全部归属</option><option value="domestic" ${state.region === "domestic" ? "selected" : ""}>国内</option><option value="international" ${state.region === "international" ? "selected" : ""}>国外</option><option value="unknown" ${state.region === "unknown" ? "selected" : ""}>归属未知</option></select>
-      <select id="license-select" aria-label="许可筛选">
-        ${licenseOptions()}
-      </select>
-    </div>
-    <div class="panel">
-      <div class="table-scroll" tabindex="0" role="region" aria-label="模型榜单，可横向滚动">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>名次</th><th>模型</th><th>本榜成绩${currentMetric.unit ? `（${escapeAttr(currentMetric.unit)}）` : ""}</th><th>混合价 / 1M</th><th>上下文</th><th>发布</th><th>收藏 / 对比</th>
-            </tr>
-          </thead>
-          <tbody id="table-body">
-            ${tableRows(entries)}
-          </tbody>
-        </table>
-      </div>
-      <div id="results-empty" class="empty-state" ${entries.length ? "hidden" : ""}>没有符合条件的模型。</div>
-    </div>
-    ${disclosure("筛选与价格说明", "归属按开发者厂商别名识别，不代表 API 部署位置；未识别厂商保留为未知。价格仅作估算，USD 暂按 7.2 换算人民币。")}
-    ${historyTemplate(state.board)}
-    <details class="overview-disclosure"><summary>概览图表与 LiveBench 能力矩阵</summary>
-    <div class="metric-grid">
-      ${overview.cards.map((item) => `
-        <article class="metric-card" style="--metric-color:${item.color}">
-          <span>${item.label}</span>
-          <strong>${item.value}</strong>
-          <small>${item.detail}</small>
-        </article>
-      `).join("")}
-    </div>
-    <div class="insight-grid">
-      <section class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>价格分布</h2>
-          <p class="panel-sub">按当前榜混合价分层</p>
+        <div class="rail-divider"></div>
+        <div class="rail-source-head">
+          <span>数据来源</span>
+          <small>${boards.length} 个可用榜单</small>
+        </div>
+        ${sourceOptions(state.snapshot.boards.filter((board) => board.dimension === state.dimension))}
+        <div class="rail-board-list" role="listbox" aria-label="当前维度榜单">
+          ${boards.map((board) => `
+            <button class="${board.slug === state.board ? "active" : ""}" type="button" role="option" aria-selected="${board.slug === state.board}" data-board="${escapeAttr(board.slug)}">
+              <span>${escapeHtml(board.name)}</span>
+              <small>${formatNumber(state.snapshot.entriesByBoard[board.slug]?.length || 0)}</small>
+            </button>
+          `).join("")}
+        </div>
+        <div class="rail-guide-card">
+          <span>不知道怎么选？</span>
+          <strong>先选评价视角</strong>
+          <p>盲测偏好、动态题集、专项代码与真实使用热度各有用途。</p>
+          <a href="#/sources">查看榜单指南 <span aria-hidden="true">→</span></a>
+        </div>
+      </aside>
+
+      <section class="discovery-workbench">
+        <div class="board-toolbar">
+          <div class="board-toolbar-copy">
+            <span class="board-toolbar-source">${escapeHtml(currentSource.name || currentBoard.sourceId || "来源未分类")}</span>
+            <h2>${escapeHtml(currentBoard.name || state.board)}</h2>
+            <div class="board-toolbar-facts">
+              <span>单位 <b>${escapeHtml(currentMetric.unit || "未定义")}</b></span>
+              <span>抓取 <b>${escapeHtml(currentSuccess ? formatDate(currentSuccess) : "未提供")}</b></span>
+              ${currentStatus.stale || !currentSuccess ? `<span class="status-badge">${escapeHtml(!currentSuccess ? "抓取时间未知" : "缓存可能过期")}</span>` : ""}
+              ${currentHealth.latestAttemptStatus === "error" ? `<span class="status-badge status-badge-failed">最近抓取失败</span>` : ""}
+            </div>
+          </div>
+          <div class="board-toolbar-actions">
+            <button class="outline-action" type="button" data-board-tab-shortcut="context">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+              评测口径
+            </button>
+            <button class="icon-action" type="button" data-filter-toggle aria-label="打开筛选" aria-expanded="${state.filtersOpen}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+            </button>
           </div>
         </div>
-        <div class="panel-body">
-          ${priceDistribution(overview.priced)}
+
+        <div class="board-tabs" role="tablist" aria-label="当前榜单内容">
+          ${[
+            ["ranking", "排名", `${entries.length}`],
+            ["context", "口径", currentVersion || "来源"],
+            ["history", "历史", String(state.snapshot.historyByBoard?.[state.board]?.length || 0)],
+            ["analysis", "分析", "图表"],
+          ].map(([id, label, meta]) => `
+            <button class="${boardTab === id ? "active" : ""}" type="button" role="tab" aria-selected="${boardTab === id}" data-board-tab="${id}">
+              <span>${escapeHtml(label)}</span><small>${escapeHtml(meta)}</small>
+            </button>
+          `).join("")}
         </div>
-      </section>
-      <section class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>厂商集中度</h2>
-            <p class="panel-sub">上榜模型数量前 8 名</p>
+
+        <div class="ranking-controls" ${boardTab === "ranking" ? "" : "hidden"}>
+          <div class="ranking-search-row">
+            <label class="search-field table-search-field">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+              <input id="search-input" type="search" value="${escapeAttr(state.query)}" aria-label="搜索当前榜单模型" placeholder="在当前榜单搜索模型、厂商或 slug" autocomplete="off">
+            </label>
+            <label class="compact-select">排序
+              <select id="sort-select" aria-label="排序方式">
+                <option value="rank" ${state.sort === "rank" ? "selected" : ""}>按名次</option>
+                <option value="score" ${state.sort === "score" ? "selected" : ""}>按分数</option>
+                <option value="price" ${state.sort === "price" ? "selected" : ""}>按价格</option>
+                <option value="release" ${state.sort === "release" ? "selected" : ""}>按上新</option>
+              </select>
+            </label>
+            <span class="ranking-result-summary" id="result-summary" aria-live="polite">${formatNumber(entries.length)} / ${formatNumber(state.snapshot.entriesByBoard[state.board]?.length || 0)} 条</span>
+            <button class="favorite-filter" type="button" data-favorites-toggle aria-pressed="${state.favoritesOnly}">
+              <svg viewBox="0 0 24 24" fill="${state.favoritesOnly ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
+              收藏 <span>${favorites.size}</span>
+            </button>
           </div>
-        </div>
-        <div class="panel-body">
-          ${vendorDistribution(overview.vendorCounts)}
-        </div>
-      </section>
-      <section class="panel chart-panel">
-        <div class="panel-head">
-          <div>
-            <h2>能力分布</h2>
-            <p class="panel-sub">当前榜成绩按 20 分一段分层</p>
+          <div class="active-filter-bar" ${state.filtersOpen ? "" : "hidden"}>
+            <label>厂商
+              <select id="vendor-select" aria-label="厂商筛选">${vendorOptions()}</select>
+            </label>
+            <label>归属
+              <select id="region-select" aria-label="开发者归属筛选"><option value="">全部归属</option><option value="domestic" ${state.region === "domestic" ? "selected" : ""}>国内</option><option value="international" ${state.region === "international" ? "selected" : ""}>国外</option><option value="unknown" ${state.region === "unknown" ? "selected" : ""}>归属未知</option></select>
+            </label>
+            <label>许可
+              <select id="license-select" aria-label="许可筛选">${licenseOptions()}</select>
+            </label>
+            <button class="clear-filter-action" type="button" id="clear-filters" ${hasActiveFilters ? "" : "disabled"}>清除筛选</button>
+            <p><span aria-hidden="true">i</span> 归属按开发者厂商识别，不代表 API 部署位置。</p>
           </div>
+          ${state.notice ? `<p class="ranking-notice" role="status">${escapeHtml(state.notice)}</p>` : ""}
         </div>
-        <div class="panel-body">
-          ${scoreDistribution(overview.scored)}
+
+        <section class="board-tab-panel ranking-panel" data-board-panel="ranking" ${boardTab === "ranking" ? "" : "hidden"}>
+          <div class="ranking-table-shell">
+            <div class="table-scroll" tabindex="0" role="region" aria-label="模型榜单，可横向滚动">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>名次</th><th>模型</th><th>本榜成绩${currentMetric.unit ? `（${escapeAttr(currentMetric.unit)}）` : ""}</th><th>混合价 / 1M</th><th>上下文</th><th>发布</th><th>收藏 / 对比</th>
+                  </tr>
+                </thead>
+                <tbody id="table-body">${tableRows(entries)}</tbody>
+              </table>
+            </div>
+            <div id="results-empty" class="empty-state" ${entries.length ? "hidden" : ""}>没有符合条件的模型。</div>
+          </div>
+          <p class="table-footnote"><span>价格口径</span> 混合价按 (输入 ×3 + 输出) ÷4 估算；USD 暂按 7.2 换算人民币。收藏与对比只保存在当前浏览器。</p>
+        </section>
+
+        <section class="board-tab-panel context-panel" data-board-panel="context" ${boardTab === "context" ? "" : "hidden"}>
+          <section class="board-context compact-board-context" aria-label="当前榜单信息">
+            <div class="board-context-heading">
+              <div>
+                <h2>${escapeHtml(currentBoard.name || state.board)}</h2>
+                <div class="board-context-quick">
+                  <span>${escapeHtml(currentSource.name || currentBoard.sourceId || "来源未分类")}</span>
+                  <span>单位 <strong>${escapeHtml(currentMetric.unit || "未定义")}</strong></span>
+                  <span>抓取 <strong>${escapeHtml(currentSuccess ? formatDate(currentSuccess) : "未提供")}</strong></span>
+                </div>
+              </div>
+              <details class="board-context-details">
+                <summary>评测版本与指标口径</summary>
+                <dl class="board-context-facts">
+                  <div><dt>评测版本</dt><dd>${escapeHtml(currentVersion || "未提供")}</dd></div>
+                  <div><dt>榜单记录</dt><dd>${formatNumber(state.snapshot.entriesByBoard[state.board]?.length || 0)}</dd></div>
+                  <div><dt>最近成功抓取</dt><dd>${escapeHtml(currentSuccess ? fullTime(currentSuccess) : "未提供")}</dd></div>
+                </dl>
+                <p class="board-context-note"><strong>指标口径：</strong>${escapeHtml(metricExplanation(currentBoard))} <span>抓取时间只表示本应用取得数据的时间，不代表上游刚刚更新。</span></p>
+              </details>
+            </div>
+          </section>
+          ${boardInfo(state.board)}
+          ${benchmarkReferenceTemplate(state.board)}
+          ${disclosure("筛选与价格说明", "归属按开发者厂商别名识别，不代表 API 部署位置；未识别厂商保留为未知。价格仅作估算，USD 暂按 7.2 换算人民币。")}
+        </section>
+
+        <section class="board-tab-panel history-panel-wrap" data-board-panel="history" ${boardTab === "history" ? "" : "hidden"}>
+          ${historyTemplate(state.board) || `<div class="tab-empty-state"><strong>暂无历史快照</strong><p>当前榜单只有一次记录，尚不能计算真实历史变化。</p></div>`}
+          <p class="tab-context-note">历史变化只使用真实成功抓取记录；评测版本变化时不推断名次升降。</p>
+        </section>
+
+        <section class="board-tab-panel analysis-panel" data-board-panel="analysis" ${boardTab === "analysis" ? "" : "hidden"}>
+          <div class="metric-grid">
+            ${overview.cards.map((item) => `
+              <article class="metric-card" style="--metric-color:${item.color}">
+                <span>${item.label}</span>
+                <strong>${item.value}</strong>
+                <small>${item.detail}</small>
+              </article>
+            `).join("")}
+          </div>
+          <div class="insight-grid">
+            <section class="panel chart-panel">
+              <div class="panel-head"><div><h2>价格分布</h2><p class="panel-sub">按当前榜混合价分层</p></div></div>
+              <div class="panel-body">${priceDistribution(overview.priced)}</div>
+            </section>
+            <section class="panel chart-panel">
+              <div class="panel-head"><div><h2>厂商集中度</h2><p class="panel-sub">上榜模型数量前 8 名</p></div></div>
+              <div class="panel-body">${vendorDistribution(overview.vendorCounts)}</div>
+            </section>
+            <section class="panel chart-panel">
+              <div class="panel-head"><div><h2>能力分布</h2><p class="panel-sub">当前榜成绩按 20 分一段分层</p></div></div>
+              <div class="panel-body">${scoreDistribution(overview.scored)}</div>
+            </section>
+          </div>
+          ${livebenchMatrix()}
+        </section>
+
+        <div class="board-pagination-note">
+          <span>当前维度 <b>${escapeHtml(activeDimension?.name || "")}</b></span>
+          <span>榜单来源 <b>${escapeHtml(currentSource.name || currentBoard.sourceId || "未提供")}</b></span>
+          <a href="#/sources">怎么读这些成绩 <span aria-hidden="true">→</span></a>
         </div>
       </section>
     </div>
-    ${livebenchMatrix()}
-    </details>
   `;
 }
 
@@ -753,6 +1703,7 @@ function usageBoardTemplate() {
         <div><dt>最近成功抓取</dt><dd>${escapeHtml(status.success ? fullTime(status.success) : "未提供")}</dd></div>
       </dl>
       <p class="board-context-note"><strong>指标口径：</strong>${escapeHtml(metricExplanation(board))} <span>OpenRouter 聚合平台内的使用量变化不等于模型能力排名。</span></p>
+      ${status.health.latestAttemptStatus === "error" ? `<p class="board-context-warning" role="status"><strong>最近一次抓取失败。</strong> 当前仍展示 ${escapeHtml(status.success ? fullTime(status.success) : "上次成功时间未知")} 的成功数据，上游页面日期为 ${escapeHtml(upstream)}；请以原页为准。</p>` : ""}
     </section>
     ${boardInfo(board.slug)}
     <div class="control-panel usage-control-panel">
@@ -936,6 +1887,103 @@ function trendsTemplate() {
   `;
 }
 
+function sourceGuideStats(guide) {
+  const boards = state.snapshot.boards || [];
+  const matches = boards.filter((board) => {
+    const sourceId = board.sourceId || board.source_id || board.source?.id || "";
+    if (guide.id === "modelsage") return sourceId === "modelsage" && !String(board.slug || "").startsWith("arena-");
+    if (guide.id === "arena") return String(board.slug || "").startsWith("arena-");
+    if (guide.id === "artificial-analysis") return sourceId === "artificial-analysis" || sourceId === "artificial_analysis";
+    if (guide.id === "livebench") return sourceId === "livebench" || board.kind === "livebench" || board.kind === "livebench_v2";
+    if (guide.id === "benchlm") return sourceId === "benchlm";
+    if (guide.id === "benchleader") return sourceId === "benchleader";
+    if (guide.id === "specialized") return ["aider", "evalplus", "swebench", "terminal_bench", "bfcl"].includes(sourceId);
+    if (guide.id === "openrouter") return board.dimension === "usage" || sourceId === "openrouter";
+    return false;
+  });
+  const modelSlugs = new Set(matches.flatMap((board) => (state.snapshot.entriesByBoard[board.slug] || []).map((entry) => entry.slug)));
+  const articleCount = guide.id === "artificial-analysis" ? (state.snapshot.news?.articles || []).length : 0;
+  return { boards: matches, modelCount: modelSlugs.size, articleCount };
+}
+
+function guideBoardFor(guide) {
+  const stats = sourceGuideStats(guide);
+  return stats.boards.find((board) => board.slug === guide.primaryBoard)
+    || stats.boards.find((board) => board.dimension === "overall" && !board.historical)
+    || stats.boards.find((board) => board.dimension === "overall")
+    || stats.boards.find((board) => board.dimension === "coding")
+    || stats.boards[0]
+    || null;
+}
+
+function sourceGuideAction(guide, board) {
+  if (guide.id === "openrouter") return `<a class="guide-action" href="#/trends">查看使用趋势 <span aria-hidden="true">→</span></a>`;
+  if (!board) return `<a class="guide-action is-muted" href="${escapeAttr(guide.url)}" target="_blank" rel="noreferrer">访问来源 <span aria-hidden="true">↗</span></a>`;
+  return `<button class="guide-action" type="button" data-guide-board="${escapeAttr(board.slug)}" data-guide-dimension="${escapeAttr(board.dimension)}">打开${escapeHtml(board.name)} <span aria-hidden="true">→</span></button>`;
+}
+
+function sourcesTemplate() {
+  const guideStats = SOURCE_GUIDE.map((guide) => ({ guide, stats: sourceGuideStats(guide), board: guideBoardFor(guide) }));
+  const totalBoards = new Set(guideStats.flatMap(({ stats }) => stats.boards.map((board) => board.slug))).size;
+  const totalModels = new Set(guideStats.flatMap(({ stats }) => stats.boards.flatMap((board) => (state.snapshot.entriesByBoard[board.slug] || []).map((entry) => entry.slug)))).size;
+  const available = guideStats.filter(({ stats }) => stats.boards.length || stats.articleCount);
+  return `
+    <div class="view-header guide-view-header">
+      <div>
+        <span class="eyebrow">RANKING COMPASS</span>
+        <h1>榜单指南</h1>
+        <p>不同榜单回答不同问题。先选评价视角，再打开对应的原始榜单。</p>
+      </div>
+      <div class="freshness guide-freshness"><span>${SOURCE_GUIDE.length} 个评价视角</span><strong>${available.length} 个已接数据 · ${totalBoards} 个榜单 · ${formatNumber(totalModels)} 个模型</strong></div>
+    </div>
+    <section class="guide-hero" aria-label="选榜决策提示">
+      <div class="guide-hero-copy">
+        <span class="guide-hero-label">HOW TO READ THE RANKINGS</span>
+        <h2>别把不同尺子压成一个总分</h2>
+        <p>盲测偏好、动态题集、专项基准、成本速度和真实调用热度各有用途。这里保留每个来源的口径，让选择更接近真实任务。</p>
+      </div>
+      <div class="guide-hero-steps">
+        <span><b>01</b> 明确任务</span>
+        <span><b>02</b> 选择证据</span>
+        <span><b>03</b> 回到原始榜</span>
+      </div>
+    </section>
+    <div class="guide-grid">
+      ${guideStats.map(({ guide, stats, board }) => `
+        <article class="guide-card guide-card-${guide.tone}">
+          <div class="guide-card-top">
+            <div><span class="guide-index">${String(SOURCE_GUIDE.indexOf(guide) + 1).padStart(2, "0")}</span><h2>${escapeHtml(guide.name)}</h2></div>
+            <span class="guide-count">${stats.boards.length ? `${stats.boards.length} 个榜单` : stats.articleCount ? `${stats.articleCount} 篇资讯` : "来源入口"}</span>
+          </div>
+          <p class="guide-short">${escapeHtml(guide.short)}</p>
+          <p class="guide-description">${escapeHtml(guide.description)}</p>
+          <div class="guide-meta"><span>适合：${escapeHtml(guide.bestFor)}</span><span>${stats.modelCount ? `${formatNumber(stats.modelCount)} 个模型` : stats.articleCount ? `${stats.articleCount} 篇资讯` : "待结构化接入"}</span></div>
+          <div class="guide-tags">${guide.dimensions.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>
+          <div class="guide-card-actions">${sourceGuideAction(guide, board)}<a class="guide-source-link" href="${escapeAttr(guide.url)}" target="_blank" rel="noreferrer">来源 ↗</a></div>
+        </article>
+      `).join("")}
+    </div>
+    <section class="guide-workbench" aria-label="按任务选择榜单">
+      <div class="panel-head"><div><span class="eyebrow">DECISION SHORTCUTS</span><h2>按任务找榜单</h2><p class="panel-sub">快捷入口只负责定位榜单，不会把不同来源的分数混合。</p></div></div>
+      <div class="guide-task-grid">
+        ${[
+          ["写作与对话", "看真实用户偏好", "arena-text", "writing"],
+          ["代码交付", "看代码榜与专项基准", "arena-code", "coding"],
+          ["复杂推理", "看动态题集表现", "livebench-v2-reasoning", "reasoning"],
+          ["Agent 工作流", "看长期任务与工具调用", "livebench-v2-agent", "agent"],
+          ["采购与成本", "看价格、速度和性价比", "value", "value"],
+          ["市场热度", "看 OpenRouter 周 token", "", ""],
+        ].map(([title, note, boardSlug, dimension]) => `
+          <button class="guide-task" type="button" data-guide-board="${escapeAttr(boardSlug)}" data-guide-dimension="${escapeAttr(dimension)}" data-guide-trends="${title === "市场热度" ? "true" : "false"}">
+            <span class="guide-task-title">${escapeHtml(title)}</span><span class="guide-task-note">${escapeHtml(note)}</span><span class="guide-task-arrow" aria-hidden="true">→</span>
+          </button>
+        `).join("")}
+      </div>
+    </section>
+    <details class="guide-boundary"><summary>阅读边界与数据来源</summary><div class="disclosure-body"><p>本页是导航和口径说明，不产生跨榜总分。榜单成绩、抓取时间和评测版本仍以各自榜单详情为准；OpenRouter 的使用量只表示聚合平台内的趋势。</p><p>当前快照已接入 ${available.map(({ guide }) => guide.name).join("、")}；暂无结构化成绩的来源仍保留外部入口，待后端接入后会自动出现榜单数量与样本。</p></div></details>
+  `;
+}
+
 function selectTemplate() {
   const overallEntries = state.snapshot.entriesByBoard.overall || [];
   const priced = overallEntries.filter((entry) => entry.score != null && blendedPrice(entry) != null);
@@ -1081,11 +2129,703 @@ function selectTemplate() {
   `;
 }
 
+const DEVICE_SECTIONS = [
+  { id: "phones", label: "手机" },
+  { id: "chips", label: "芯片" },
+  { id: "upcoming", label: "新品雷达" },
+  { id: "reviews", label: "第三方评测" },
+];
+
+const HARDWARE_FIELD_ORDER = [
+  "soc", "process", "cpu_name", "cpu_cores", "cpu_clock", "gpu", "npu",
+  "neural_cores", "display_type", "display_size", "resolution", "refresh_rate",
+  "touch_sampling", "pwm_dimming", "peak_brightness", "screen_material", "ram", "ram_type",
+  "storage", "storage_type", "storage_card", "battery", "battery_life",
+  "charging_power", "wireless_charging", "wireless_reverse", "charging_protocols",
+  "weight", "dimensions", "thickness",
+  "water_resistance", "rear_camera", "front_camera", "os", "wifi", "bluetooth",
+  "nfc", "usb", "sim", "modem", "satellite", "uwb", "memory",
+];
+
+const HARDWARE_STATUS_LABELS = {
+  verified: "官方核验",
+  third_party_only: "第三方仅参考",
+  conflicted: "冲突，主值暂不采用",
+};
+
+function devicesTemplate() {
+  const hardware = state.snapshot.hardware;
+  if (!hardware || !Array.isArray(hardware.products)) {
+    return `
+      <div class="view-header">
+        <div>
+          <h1>移动设备与芯片</h1>
+          <p>当前快照未包含设备目录；不根据旧榜单推断手机规格。</p>
+        </div>
+      </div>
+      <section class="panel device-empty">
+        <div class="empty-state">
+          <strong>设备资料暂未提供</strong>
+          <p>本页只展示带来源和核验日期的设备事实。快照更新后会自动出现。</p>
+        </div>
+      </section>
+    `;
+  }
+
+  const section = DEVICE_SECTIONS.some(item => item.id === state.deviceSection)
+    ? state.deviceSection
+    : "phones";
+  const status = hardware.dataStatus || {};
+  const phones = (hardware.products || []).filter(product => product.kind === "phone");
+  const chips = (hardware.products || []).filter(product => product.kind === "chip");
+  const reviews = collectHardwareReviews(hardware);
+  const upcoming = hardware.upcomingSignals || {};
+  const upcomingSignals = Array.isArray(upcoming.signals) ? upcoming.signals : [];
+  const counts = {
+    phones: phones.length,
+    chips: chips.length,
+    upcoming: upcomingSignals.length,
+    reviews: reviews.length,
+  };
+  const sectionContent = section === "chips"
+    ? chipCatalogTemplate(hardware)
+    : section === "upcoming"
+      ? upcomingRadarTemplate(hardware)
+      : section === "reviews"
+        ? hardwareReviewTemplate(hardware)
+        : phoneCatalogTemplate(hardware);
+  const verifiedClaims = status.curatedClaims ?? status.verifiedClaims ?? 0;
+  const radarStatus = upcomingStatusMeta(upcoming.status);
+
+  return `
+    <section class="device-intel-hero" aria-label="移动设备情报概览">
+      <div class="device-intel-copy">
+        <span class="device-intel-kicker">MOBILE INTELLIGENCE</span>
+        <h1>移动设备情报台</h1>
+        <p>官方规格、在途新品与第三方评测入口，各自标注证据层级。</p>
+      </div>
+      <div class="device-intel-kpis">
+        <div class="device-intel-kpi is-verified">
+          <strong>${formatNumber(verifiedClaims)}</strong>
+          <span>官方参数</span>
+        </div>
+        <div class="device-intel-kpi is-radar">
+          <strong>${formatNumber(upcomingSignals.length)}</strong>
+          <span>在途线索</span>
+        </div>
+        <div class="device-intel-kpi is-sources">
+          <strong>${formatNumber((hardware.sources || []).length)}</strong>
+          <span>可追溯来源</span>
+        </div>
+      </div>
+      <div class="device-intel-footer">
+        <span><i class="intel-dot ${radarStatus.tone}" aria-hidden="true"></i>${escapeHtml(radarStatus.label)}</span>
+        <span>规格核验 ${escapeHtml(formatDate(hardware.observedAt))}</span>
+      </div>
+    </section>
+    <section class="hardware-summary" aria-label="设备目录状态">
+      <span><strong>${formatNumber(phones.length)}</strong> 台手机</span>
+      <span><strong>${formatNumber(chips.length)}</strong> 颗芯片</span>
+      <span><strong>${formatNumber(upcomingSignals.length)}</strong> 条在途线索</span>
+      <span><strong>${formatNumber(status.linkOnlySources ?? 0)}</strong> 个仅链接来源</span>
+      <span class="hardware-status">${escapeHtml(status.collectionMode === "curated" ? "人工核验目录" : "状态未提供")}</span>
+    </section>
+    <div class="dimension-tabs device-tabs" role="tablist" aria-label="设备资料分类">
+      ${DEVICE_SECTIONS.map(item => `
+        <button class="chip ${item.id === section ? "active" : ""}" type="button" data-device-section="${item.id}">
+          <span>${item.label}</span><b>${formatNumber(counts[item.id] || 0)}</b>
+        </button>
+      `).join("")}
+    </div>
+    ${sectionContent}
+    <details class="hardware-policy">
+      <summary>来源与边界说明</summary>
+      <div class="disclosure-body">
+        <p>官方规格仅在来源页面明确披露时录入；缺失值显示“未获取”，不以抓取日期代替发布时间，也不以商品页推断规格。</p>
+        <p>新品雷达只展示新闻、厂商预热与官宣线索，传闻不等于规格或发布日期。没有公开时间时显示“官方未公布”，不从抓取日期推断。</p>
+        <p>京东、淘宝仅提供搜索购买入口，价格保留为空。安兔兔、DXOMARK、SOCPK、极客湾只提供第三方原页入口；第三方分数不同口径，不与官方规格或 AI 模型榜混合评分。</p>
+        <p>核验日期：${escapeHtml(fullTime(hardware.observedAt))}。目录版本：${escapeHtml(hardware.version ?? "未提供")}。</p>
+      </div>
+    </details>
+  `;
+}
+
+function phoneCatalogTemplate(hardware) {
+  const products = (hardware.products || []).filter(product => product.kind === "phone");
+  if (!products.length) return deviceSectionEmpty("暂无手机资料");
+  return `
+    <section class="panel hardware-panel" aria-label="手机规格目录">
+      <div class="panel-head">
+        <div>
+          <h2>手机</h2>
+          <p class="panel-sub">展开行查看全部已核验参数；入口与价格不作为规格证据。</p>
+        </div>
+        <span class="panel-count">${products.length} 款</span>
+      </div>
+      <div class="hardware-table-scroll">
+        <table class="hardware-table phone-hardware-table">
+          <thead>
+            <tr>
+              <th>品牌 / 型号</th><th>SoC</th><th>屏幕</th><th>重量</th><th>电池</th><th>充电</th><th>核验状态</th><th>官方与购买</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${products.map(product => phoneHardwareRow(product, hardware)).join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function phoneHardwareRow(product, hardware) {
+  const specs = hardware.resolvedSpecsByProduct?.[product.slug] || {};
+  const officialCount = Object.values(specs).filter(item => item.status === "verified").length;
+  const conflictCount = Object.values(specs).filter(item => item.status === "conflicted").length;
+  const display = [
+    hardwareSpecText(specs.display_size),
+    hardwareSpecText(specs.resolution),
+    hardwareSpecText(specs.display_type),
+    hardwareSpecText(specs.refresh_rate),
+  ].filter(value => value !== "未获取");
+  const battery = specs.battery?.value != null
+    ? hardwareSpecText(specs.battery)
+    : specs.battery_life?.value != null
+      ? `${shortHardwareLabel(specs.battery_life.label)}续航 ${hardwareSpecText(specs.battery_life)}`
+      : hardwareSpecText(specs.battery);
+  const charging = [
+    specs.charging_power?.value != null
+      ? `${shortHardwareLabel(specs.charging_power.label || "充电")} ${hardwareSpecText(specs.charging_power)}`
+      : "",
+    specs.wireless_charging?.value != null
+      ? `${shortHardwareLabel(specs.wireless_charging.label || "无线充电")} ${hardwareSpecText(specs.wireless_charging)}`
+      : "",
+  ].filter(Boolean);
+  const offers = (hardware.offersByProduct?.[product.slug] || [])
+    .filter(offer => offer && Number.isFinite(offer.price) === false);
+  const official = hardwareLink(product.source_url, "官方规格");
+  const jd = offers.find(offer => offer.channel_id === "jd" || offer.channel === "京东");
+  const taobao = offers.find(offer => offer.channel_id === "taobao" || offer.channel === "淘宝");
+  return `
+    <tr class="hardware-product-row ${conflictCount ? "is-conflicted" : "is-verified"}">
+      <td class="hardware-product-cell">
+        <span class="hardware-brand"><span class="hardware-brand-mark">${escapeHtml(hardwareBrandInitial(product.brand))}</span>${escapeHtml(product.brand || "品牌未提供")}</span>
+        <strong>${escapeHtml(product.display_name || product.slug)}</strong>
+        <small>${escapeHtml(product.model_code || "型号代码未获取")}</small>
+      </td>
+      <td>${escapeHtml(hardwareSpecText(specs.soc))}</td>
+      <td>${display.length ? display.map(value => `<span class="hardware-stack-line">${escapeHtml(value)}</span>`).join("") : escapeHtml("未获取")}</td>
+      <td class="num">${escapeHtml(hardwareSpecText(specs.weight))}</td>
+      <td class="num">${escapeHtml(battery)}</td>
+      <td>${charging.length ? charging.map(value => `<span class="hardware-stack-line">${escapeHtml(value)}</span>`).join("") : escapeHtml("未获取")}</td>
+      <td>
+        <span class="hardware-verification ${conflictCount ? "is-conflicted" : "is-verified"}">${conflictCount ? "存在冲突" : "官方核验"}</span>
+        <small class="hardware-count">${officialCount} 项主值 · ${conflictCount} 项冲突</small>
+      </td>
+      <td>
+        <div class="hardware-link-list">
+          ${official || ""}
+          ${hardwareOfferLink(jd, "京东")}
+          ${hardwareOfferLink(taobao, "淘宝")}
+        </div>
+      </td>
+    </tr>
+    <tr class="hardware-detail-row">
+      <td colspan="8">
+        <details class="hardware-row-details">
+          <summary>全部规格与来源 · ${escapeHtml(product.display_name || product.slug)}</summary>
+          ${hardwareSpecDetails(specs, product)}
+        </details>
+      </td>
+    </tr>
+  `;
+}
+
+function chipCatalogTemplate(hardware) {
+  const products = (hardware.products || []).filter(product => product.kind === "chip");
+  if (!products.length) return deviceSectionEmpty("暂无芯片资料");
+  const phones = (hardware.products || []).filter(product => product.kind === "phone");
+  const thirdPartySources = hardwareThirdPartySources(hardware, ["antutu", "socpk", "geekerwan"]);
+  return `
+    <section class="panel hardware-panel" aria-label="芯片规格目录">
+      <div class="panel-head">
+        <div>
+          <h2>芯片</h2>
+          <p class="panel-sub">芯片参数来自厂商页面；第三方入口不改写官方主值。</p>
+        </div>
+        <span class="panel-count">${products.length} 颗</span>
+      </div>
+      <div class="hardware-table-scroll">
+        <table class="hardware-table chip-hardware-table">
+          <thead>
+            <tr>
+              <th>厂商 / 芯片</th><th>制程</th><th>CPU</th><th>GPU</th><th>NPU</th><th>最高频率</th><th>搭载设备</th><th>来源</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${products.map(product => chipHardwareRow(product, hardware, phones, thirdPartySources)).join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function chipHardwareRow(product, hardware, phones, thirdPartySources) {
+  const specs = hardware.resolvedSpecsByProduct?.[product.slug] || {};
+  const carriers = phones.filter(phone => phone.soc_slug === product.slug);
+  const conflictCount = Object.values(specs).filter(item => item.status === "conflicted").length;
+  return `
+    <tr class="hardware-product-row ${conflictCount ? "is-conflicted" : "is-verified"}">
+      <td class="hardware-product-cell">
+        <span class="hardware-brand"><span class="hardware-brand-mark is-chip">${escapeHtml(hardwareBrandInitial(product.brand))}</span>${escapeHtml(product.brand || "厂商未提供")}</span>
+        <strong>${escapeHtml(product.display_name || product.slug)}</strong>
+        <small>${escapeHtml(product.model_code || "型号代码未获取")}</small>
+      </td>
+      <td>${escapeHtml(hardwareSpecText(specs.process))}</td>
+      <td>${escapeHtml([hardwareSpecText(specs.cpu_name), hardwareSpecText(specs.cpu_cores)].filter(value => value !== "未获取").join(" · ") || "未获取")}</td>
+      <td>${escapeHtml(hardwareSpecText(specs.gpu))}</td>
+      <td>${escapeHtml(hardwareSpecText(specs.npu || specs.neural_cores))}</td>
+      <td class="num">${escapeHtml(hardwareSpecText(specs.cpu_clock))}</td>
+      <td>${carriers.length ? carriers.map(phone => `<span class="hardware-stack-line">${escapeHtml(phone.display_name || phone.slug)}</span>`).join("") : escapeHtml("未关联")}</td>
+      <td>
+        <div class="hardware-link-list">
+          ${hardwareLink(product.source_url, "官方") || ""}
+          ${thirdPartySources.map(source => hardwareLink(source.url, shortHardwareSourceName(source))).join("")}
+        </div>
+        ${conflictCount ? `<small class="hardware-count is-conflicted">${conflictCount} 项冲突</small>` : ""}
+      </td>
+    </tr>
+    <tr class="hardware-detail-row">
+      <td colspan="8">
+        <details class="hardware-row-details">
+          <summary>全部规格与来源 · ${escapeHtml(product.display_name || product.slug)}</summary>
+          ${hardwareSpecDetails(specs, product)}
+        </details>
+      </td>
+    </tr>
+  `;
+}
+
+function hardwareReviewTemplate(hardware) {
+  const reviews = collectHardwareReviews(hardware);
+  const sourceRows = reviews.length
+    ? reviews
+    : hardwareThirdPartySources(hardware, ["antutu", "dxomark", "socpk", "geekerwan"])
+      .filter(source => safeHardwareUrl(source.url))
+      .map(hardwareReviewFromSource);
+  if (!sourceRows.length) return deviceSectionEmpty("暂无第三方评测入口");
+  return `
+    <section class="panel hardware-panel" aria-label="第三方评测与排行榜入口">
+      <div class="panel-head">
+        <div>
+          <h2>第三方评测</h2>
+          <p class="panel-sub">只保留来源入口和核验日期，不镜像名次、分数或受限制数据。</p>
+        </div>
+        <span class="panel-count">${sourceRows.length} 个入口</span>
+      </div>
+      <div class="hardware-table-scroll">
+        <table class="hardware-table review-hardware-table">
+          <thead>
+            <tr><th>来源</th><th>标题 / 资料</th><th>类型</th><th>核验日期</th><th>采集模式</th><th>原页入口</th></tr>
+          </thead>
+          <tbody>
+            ${sourceRows.map(review => {
+              const source = hardwareSource(hardware, review.source_id);
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(source?.name || review.source_id || "来源未提供")}</strong></td>
+                  <td>
+                    <span class="hardware-review-title">${escapeHtml(review.title || source?.name || "第三方入口")}</span>
+                    ${review.methodology || review.note ? `<small>${escapeHtml(review.methodology || review.note)}</small>` : ""}
+                  </td>
+                  <td>${escapeHtml(hardwareSourceKind(source?.kind))}</td>
+                  <td class="num">${escapeHtml(formatDate(review.observed_at))}</td>
+                  <td><span class="collection-mode">${escapeHtml(review.collection_mode === "curated" ? "人工核验" : "仅链接，未自动采集")}</span></td>
+                  <td>${hardwareLink(review.url || source?.url, "打开原页") || "<span class=\"muted\">链接未提供</span>"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="hardware-note-band">
+      <strong>第三方仅参考</strong>
+      <span>安兔兔、DXOMARK、SOCPK、极客湾的测试协议和版本可能随时间变化；不同榜单之间不可直接混比。</span>
+    </section>
+  `;
+}
+
+const UPCOMING_EVIDENCE = {
+  rumor: { label: "传闻", className: "is-rumor", rank: 0 },
+  reported: { label: "媒体报道", className: "is-reported", rank: 1 },
+  teased: { label: "官方预热", className: "is-teased", rank: 2 },
+  announced: { label: "官方已官宣", className: "is-announced", rank: 3 },
+};
+
+function upcomingRadarTemplate(hardware) {
+  const upcoming = hardware.upcomingSignals || {};
+  const signals = (Array.isArray(upcoming.signals) ? upcoming.signals : [])
+    .filter(signal => signal && typeof signal === "object" && safeHardwareUrl(signal.url))
+    .sort((left, right) =>
+      String(right.publishedAt || "").localeCompare(String(left.publishedAt || ""))
+    );
+  const sources = Array.isArray(upcoming.sources) ? upcoming.sources : [];
+  const status = upcomingStatusMeta(upcoming.status);
+  const evidenceCounts = Object.keys(UPCOMING_EVIDENCE).reduce((result, key) => {
+    result[key] = signals.filter(signal => signal.evidenceLevel === key).length;
+    return result;
+  }, {});
+  const healthySources = sources.filter(source => source.status === "ok").length;
+  const sourceHealth = upcomingSourceHealthTemplate(sources);
+
+  if (!signals.length) {
+    return `
+      <section class="upcoming-radar-shell">
+        <div class="upcoming-radar-head">
+          <div>
+            <span class="radar-eyebrow">LAUNCH SIGNALS</span>
+            <h2>新品雷达</h2>
+            <p>只收录仍处有效期、且能回到原始报道的手机与芯片线索。</p>
+          </div>
+          <span class="radar-health ${status.tone}"><i aria-hidden="true"></i>${escapeHtml(status.label)}</span>
+        </div>
+        <div class="radar-empty-state">
+          <strong>当前没有通过时效与型号校验的在途线索</strong>
+          <p>这不代表没有新品，只表示最近公开来源中暂无足够明确的手机或芯片消息。官方参数不会用新闻补齐。</p>
+        </div>
+        ${sourceHealth}
+      </section>
+    `;
+  }
+
+  return `
+    <section class="upcoming-radar-shell" aria-label="新品雷达">
+      <div class="upcoming-radar-head">
+        <div>
+          <span class="radar-eyebrow">LAUNCH SIGNALS</span>
+          <h2>新品雷达</h2>
+          <p>线索保留来源与证据等级；预期窗口只复述原文，不推测发布日期。</p>
+        </div>
+        <span class="radar-health ${status.tone}"><i aria-hidden="true"></i>${escapeHtml(status.label)}</span>
+      </div>
+      <div class="radar-evidence-strip" aria-label="线索证据分布">
+        <span class="is-rumor"><b>${formatNumber(evidenceCounts.rumor)}</b> 传闻</span>
+        <span class="is-reported"><b>${formatNumber(evidenceCounts.reported)}</b> 媒体报道</span>
+        <span class="is-teased"><b>${formatNumber(evidenceCounts.teased)}</b> 官方预热</span>
+        <span class="is-announced"><b>${formatNumber(evidenceCounts.announced)}</b> 官方官宣</span>
+        <span class="radar-source-count">${formatNumber(healthySources)}/${formatNumber(sources.length)} 来源正常</span>
+      </div>
+      <div class="upcoming-signal-grid">
+        ${signals.map(signal => upcomingSignalCard(signal)).join("")}
+      </div>
+      ${sourceHealth}
+      <div class="radar-boundary-note">
+        <strong>证据边界</strong>
+        <span>传闻、媒体报道、官方预热和官宣分开显示。页面上没有公开的价格、参数或发布日期时，不根据传闻补齐。</span>
+      </div>
+    </section>
+  `;
+}
+
+function upcomingSignalCard(signal) {
+  const evidence = UPCOMING_EVIDENCE[signal.evidenceLevel] || {
+    label: "待核验",
+    className: "is-reported",
+    rank: 0,
+  };
+  const sourceUrl = safeHardwareUrl(signal.sourceUrl);
+  const signalUrl = safeHardwareUrl(signal.url);
+  const product = [signal.brand, signal.productHint]
+    .filter((value, index, values) =>
+      value && values.indexOf(value) === index
+    )
+    .join(" · ");
+  const freshness = upcomingFreshnessLabel(signal.freshness);
+  const age = upcomingAgeLabel(signal.publishedAt);
+  const sourceLinkMarkup = sourceUrl
+    ? `<a class="signal-source-link" href="${escapeAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(signal.sourceName || signal.sourceId || "来源")} ↗</a>`
+    : `<span>${escapeHtml(signal.sourceName || signal.sourceId || "来源未标注")}</span>`;
+  return `
+    <article class="upcoming-signal-card ${evidence.className}${signal.freshness === "stale" ? " is-stale" : ""}">
+      <div class="signal-card-head">
+        <span class="evidence-badge ${evidence.className}"><i aria-hidden="true"></i>${escapeHtml(evidence.label)}</span>
+        <span>${escapeHtml(age)}</span>
+      </div>
+      <div class="signal-product-line">
+        <span>${escapeHtml(upcomingCategoryLabel(signal.category))}</span>
+        <strong>${escapeHtml(product || "产品型号待确认")}</strong>
+      </div>
+      <h3>
+        <a href="${escapeAttr(signalUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(signal.title || "未提供标题")}</a>
+      </h3>
+      <dl class="signal-facts">
+        <div>
+          <dt>公开窗口</dt>
+          <dd>${signal.expectedWindow ? escapeHtml(signal.expectedWindow) : "官方未公布"}</dd>
+        </div>
+        <div>
+          <dt>来源</dt>
+          <dd>${sourceLinkMarkup}</dd>
+        </div>
+      </dl>
+      <div class="signal-card-foot">
+        <span>${escapeHtml(upcomingTierLabel(signal.sourceTier))}</span>
+        <span class="freshness-chip">${escapeHtml(freshness)}</span>
+      </div>
+    </article>
+  `;
+}
+
+function upcomingSourceHealthTemplate(sources) {
+  if (!sources.length) return "";
+  return `
+    <div class="radar-source-health" aria-label="新品来源状态">
+      <span class="radar-source-title">来源状态</span>
+      ${sources.map(source => {
+        const ok = source.status === "ok";
+        const safe = safeHardwareUrl(source.url);
+        const name = escapeHtml(source.name || source.id || "来源");
+        const itemCount = Number.isFinite(Number(source.itemCount)) ? Number(source.itemCount) : 0;
+        return `
+          <span class="radar-source ${ok ? "is-ok" : "is-error"}">
+            <i aria-hidden="true"></i>
+            ${safe ? `<a href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${name}</a>` : name}
+            <small>${ok ? `${formatNumber(itemCount)} 条` : escapeHtml(source.error || "暂不可用")}</small>
+          </span>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function upcomingStatusMeta(status) {
+  const labels = {
+    live: { label: "雷达在线", tone: "is-live" },
+    degraded: { label: "部分来源降级", tone: "is-degraded" },
+    stale: { label: "显示缓存线索", tone: "is-stale" },
+    empty: { label: "暂无在途线索", tone: "is-idle" },
+    unavailable: { label: "来源暂不可用", tone: "is-error" },
+  };
+  return labels[status] || { label: "状态待确认", tone: "is-idle" };
+}
+
+function upcomingEvidenceRank(level) {
+  return UPCOMING_EVIDENCE[level]?.rank ?? -1;
+}
+
+function upcomingCategoryLabel(category) {
+  return category === "chip" ? "芯片" : category === "phone" ? "手机" : "移动设备";
+}
+
+function upcomingTierLabel(tier) {
+  return tier === "S0" ? "厂商官方" : tier === "S2" ? "专业媒体" : "公开来源";
+}
+
+function upcomingFreshnessLabel(freshness) {
+  const labels = {
+    new: "新线索",
+    recent: "近期线索",
+    aging: "线索渐旧",
+    stale: "缓存线索",
+  };
+  return labels[freshness] || "时效待确认";
+}
+
+function upcomingAgeLabel(value) {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return "发布时间未提供";
+  const hours = Math.max(0, Math.floor((Date.now() - timestamp) / 3_600_000));
+  if (hours < 1) return "刚刚更新";
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 天前" : `${days} 天前`;
+}
+
+function hardwareBrandInitial(value) {
+  const normalized = String(value || "?").trim();
+  return normalized ? Array.from(normalized)[0] : "?";
+}
+
+function hardwareSpecDetails(specs, product) {
+  const entries = Object.entries(specs || {}).sort((left, right) => {
+    const a = HARDWARE_FIELD_ORDER.indexOf(left[0]);
+    const b = HARDWARE_FIELD_ORDER.indexOf(right[0]);
+    return (a < 0 ? 999 : a) - (b < 0 ? 999 : b);
+  });
+  if (!entries.length) return `<p class="muted">暂无可展示的已核验参数。</p>`;
+  return `
+    <dl class="hardware-spec-grid">
+      ${entries.map(([fieldKey, spec]) => {
+        const label = spec.label || fieldKey;
+        const value = hardwareSpecText(spec);
+        const source = hardwareLink(spec.source_url, "来源");
+        const conflictClaims = spec.status === "conflicted"
+          ? hardwareConflictClaimList(spec.claims)
+          : "";
+        return `
+          <div class="hardware-spec-item ${spec.status === "conflicted" ? "is-conflicted" : ""}">
+            <dt>${escapeHtml(label)}</dt>
+            <dd>${escapeHtml(value)}</dd>
+            <small><span>${escapeHtml(HARDWARE_STATUS_LABELS[spec.status] || "状态未提供")}</span>${source || ""}</small>
+            ${conflictClaims}
+            ${spec.observed_at ? `<small class="hardware-observed">核验 ${escapeHtml(formatDate(spec.observed_at))}</small>` : ""}
+          </div>
+        `;
+      }).join("")}
+    </dl>
+    <p class="hardware-detail-source">${hardwareLink(product.source_url, "查看该产品官方规格") || "官方来源链接未提供"} · 缺失参数不补零，不根据零售页推断。</p>
+  `;
+}
+
+function hardwareSpecText(spec) {
+  if (spec?.status === "conflicted") return "冲突，主值暂不采用";
+  if (!spec || spec.value == null || spec.value === "") {
+    return "未获取";
+  }
+  const value = String(spec.value);
+  if (!spec.unit) return value;
+  return value.includes(spec.unit) ? value : `${value} ${spec.unit}`;
+}
+
+function shortHardwareLabel(label) {
+  const text = String(label || "");
+  if (text.includes("无线")) return "无线";
+  if (text.includes("适配器") || text.includes("测试条件")) return "适配器条件";
+  if (text.includes("视频")) return "视频";
+  return "有线";
+}
+
+function hardwareConflictClaimList(claims) {
+  const rows = (Array.isArray(claims) ? claims : [])
+    .filter(claim => claim && claim.value != null && claim.value !== "")
+    .map(claim => {
+      const value = hardwareSpecText({ ...claim, status: claim.status || "verified" });
+      const source = hardwareLink(claim.source_url, claim.source_id || "来源");
+      return `<li><span>${escapeHtml(value)}</span><small>${source || "来源链接未提供"}</small></li>`;
+    });
+  return rows.length
+    ? `<ul class="hardware-conflict-list">${rows.join("")}</ul>`
+    : "";
+}
+
+function hardwareLink(value, label) {
+  const safe = safeHardwareUrl(value);
+  return safe
+    ? `<a class="hardware-link" href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)} ↗</a>`
+    : "";
+}
+
+function hardwareOfferLink(offer, fallbackLabel) {
+  if (!offer || offer.price != null) return "";
+  return hardwareLink(offer.url, offer.channel || fallbackLabel);
+}
+
+function safeHardwareUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" && url.username === "" && url.password === "" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function hardwareSource(hardware, sourceId) {
+  return (hardware.sources || []).find(source => source.id === sourceId) || null;
+}
+
+function hardwareThirdPartySources(hardware, sourceIds) {
+  return (hardware.sources || []).filter(source =>
+    sourceIds.includes(source.id)
+    && source.collection_mode === "link_only"
+  );
+}
+
+function collectHardwareReviews(hardware) {
+  const flat = Array.isArray(hardware.reviews) ? hardware.reviews : [];
+  const nested = Object.values(hardware.reviewsByProduct || {})
+    .flatMap(value => Array.isArray(value) ? value : []);
+  const reviews = [...flat, ...nested].filter(review =>
+    review && typeof review === "object" && !Array.isArray(review)
+  );
+  const unique = new Map();
+  let anonymousIndex = 0;
+  for (const review of reviews) {
+    const id = String(review.id || "").trim();
+    const key = id
+      ? `id:${id}`
+      : `anonymous:${review.source_id || ""}|${review.title || ""}|${review.url || ""}|${anonymousIndex++}`;
+    if (!unique.has(key)) unique.set(key, review);
+  }
+  return [...unique.values()]
+    .filter(review => safeHardwareUrl(review.url))
+    .sort((left, right) =>
+      String(right.observed_at || "").localeCompare(String(left.observed_at || ""))
+      || String(left.title || "").localeCompare(String(right.title || ""), "zh-CN")
+    );
+}
+
+function hardwareReviewFromSource(source) {
+  return {
+    id: `source-${source.id}`,
+    source_id: source.id,
+    title: source.name || "第三方入口",
+    url: source.url,
+    observed_at: null,
+    collection_mode: source.collection_mode || "link_only",
+    methodology: source.note || "",
+  };
+}
+
+function hardwareSourceKind(kind) {
+  const labels = {
+    independent_benchmark: "独立性能榜",
+    independent_review: "独立评测",
+    independent_database: "芯片资料库",
+    manufacturer: "厂商官方",
+    chipset_manufacturer: "芯片厂商",
+    retail: "零售渠道",
+  };
+  return labels[kind] || kind || "来源类型未提供";
+}
+
+function shortHardwareSourceName(source) {
+  return source.id === "geekerwan" ? "极客湾" : source.id === "socpk" ? "SOCPK" : source.id === "antutu" ? "安兔兔" : source.name;
+}
+
+function deviceSectionEmpty(message) {
+  return `<section class="panel device-empty"><div class="empty-state">${escapeHtml(message)}</div></section>`;
+}
+
+function bindDevices() {
+  document.querySelectorAll("[data-device-section]").forEach(node => {
+    node.addEventListener("click", () => {
+      state.deviceSection = node.dataset.deviceSection;
+      render();
+      requestAnimationFrame(() => {
+        const tabs = document.querySelector(".device-tabs");
+        if (!tabs) return;
+        const headerHeight = document.querySelector(".app-topbar")?.getBoundingClientRect().height || 0;
+        const tabsTop = tabs.getBoundingClientRect().top + window.scrollY;
+        const target = Math.max(0, tabsTop - headerHeight - 8);
+        if (window.scrollY > target) {
+          window.scrollTo({ top: target, behavior: "instant" });
+        }
+      });
+    });
+  });
+}
+
 function bindLeaderboard() {
   const searchInput = document.getElementById("search-input");
   const sortSelect = document.getElementById("sort-select");
   const vendorSelect = document.getElementById("vendor-select");
   const licenseSelect = document.getElementById("license-select");
+  const filterDisclosure = document.querySelector?.(".filter-disclosure");
+  filterDisclosure?.addEventListener("toggle", () => {
+    state.filtersOpen = filterDisclosure.open;
+  });
   keepActiveDimensionVisible();
 
   document.querySelectorAll("[data-dimension]").forEach((node) => {
@@ -1102,6 +2842,44 @@ function bindLeaderboard() {
     node.addEventListener("click", () => {
       state.board = node.dataset.board;
       state.query = ""; state.vendor = ""; state.license = "";
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-board-tab]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const tab = node.dataset.boardTab;
+      if (!["ranking", "context", "history", "analysis"].includes(tab)) return;
+      state.boardTab = tab;
+      render();
+      requestAnimationFrame(() => {
+        const tabs = document.querySelector(".board-tabs");
+        const active = tabs?.querySelector("[data-board-tab].active");
+        if (!tabs || !active) return;
+        active.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-board-tab-shortcut]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const tab = node.dataset.boardTabShortcut;
+      if (!["ranking", "context", "history", "analysis"].includes(tab)) return;
+      state.boardTab = tab;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-filter-toggle]").forEach((node) => {
+    node.addEventListener("click", () => {
+      state.filtersOpen = !state.filtersOpen;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-favorites-toggle]").forEach((node) => {
+    node.addEventListener("click", () => {
+      state.favoritesOnly = !state.favoritesOnly;
       render();
     });
   });
@@ -1132,18 +2910,19 @@ function bindLeaderboard() {
 }
 
 function keepActiveDimensionVisible() {
-  const node = document.querySelector(".dimension-tabs .chip.active");
-  const strip = node?.parentElement;
-  if (!node || !strip) return;
-  const itemRect = node.getBoundingClientRect();
-  const stripRect = strip.getBoundingClientRect();
-  if (itemRect.left < stripRect.left || itemRect.right > stripRect.right) {
-    strip.scrollTo({
-      left: strip.scrollLeft + itemRect.left - stripRect.left
-        - (stripRect.width - itemRect.width) / 2,
-      behavior: "auto",
-    });
-  }
+  document.querySelectorAll?.(".dimension-tabs, .dimension-nav, .rail-board-list, .device-tabs")?.forEach((strip) => {
+    const node = strip.querySelector(".chip.active, [data-dimension].active, [data-board].active, [data-device-section].active");
+    if (!node) return;
+    const itemRect = node.getBoundingClientRect();
+    const stripRect = strip.getBoundingClientRect();
+    if (itemRect.left < stripRect.left || itemRect.right > stripRect.right) {
+      strip.scrollTo({
+        left: strip.scrollLeft + itemRect.left - stripRect.left
+          - (stripRect.width - itemRect.width) / 2,
+        behavior: "auto",
+      });
+    }
+  });
 }
 
 function renderLeaderboardResults() {
@@ -1174,6 +2953,33 @@ function bindTrends() {
     bindModelRows(body);
   });
   bindModelRows();
+}
+
+function bindSources() {
+  document.querySelectorAll("[data-guide-board]").forEach((node) => {
+    node.addEventListener("click", () => {
+      if (node.dataset.guideTrends === "true") {
+        location.hash = "#/trends";
+        return;
+      }
+      const dimension = node.dataset.guideDimension || "overall";
+      const requested = node.dataset.guideBoard;
+      const board = requested && state.snapshot.boardBySlug?.[requested]
+        ? state.snapshot.boardBySlug[requested]
+        : boardsForDimension(dimension)[0];
+      if (!board) {
+        location.hash = "#/";
+        return;
+      }
+      state.dimension = board.dimension || dimension;
+      state.board = board.slug;
+      state.sourceId = "";
+      state.query = "";
+      state.vendor = "";
+      state.license = "";
+      location.hash = "#/";
+    });
+  });
 }
 
 function bindSelect() {
@@ -1554,7 +3360,7 @@ function sourceOptions(boards) {
   })).values()];
   if (sources.length < 2) return "";
   const activeCount = state.snapshot.boards.filter((board) => board.dimension === state.dimension && (!state.sourceId || (board.sourceId || board.source?.id || "") === state.sourceId)).length;
-  return `<label class="board-source-filter">榜单来源 <select id="source-select" aria-label="按来源筛选榜单"><option value="">全部来源 (${boards.length})</option>${sources.map((source) => `<option value="${escapeAttr(source.id)}" ${source.id === state.sourceId ? "selected" : ""}>${escapeHtml(source.name)} · ${boards.filter((board) => (board.sourceId || board.source?.id || "") === source.id).length}</option>`).join("")}</select><span class="source-board-count">当前 ${activeCount} 个榜单</span></label>`;
+  return `<label class="board-source-filter">榜单来源 <select id="source-select" aria-label="按来源筛选榜单"><option value="">全部来源 (${boards.length})</option>${sources.filter((source) => source.id).map((source) => `<option value="${escapeAttr(source.id)}" ${source.id === state.sourceId ? "selected" : ""}>${escapeHtml(source.name)} · ${boards.filter((board) => (board.sourceId || board.source?.id || "") === source.id).length}</option>`).join("")}</select><span class="source-board-count">当前 ${activeCount} 个榜单</span></label>`;
 }
 
 function findModel(slug) {
@@ -1694,7 +3500,7 @@ function modelActions(slug) {
   return `<span class="model-actions"><button type="button" class="chip" data-favorite="${escapeAttr(slug)}" aria-pressed="${favorite}" aria-label="${favorite ? "取消收藏" : "收藏"} ${escapeAttr(slug)}">${favorite ? "★ 已收藏" : "☆ 收藏"}</button><button type="button" class="chip" data-compare="${escapeAttr(slug)}" aria-pressed="${selected}">${selected ? "移出对比" : "加入对比"}</button></span>`;
 }
 function selectionToolbar() {
-  return `<div class="selection-toolbar"><label><input type="checkbox" id="favorites-only" ${state.favoritesOnly ? "checked" : ""}> 只看收藏（${favorites.size}）</label><a href="#/compare">独立对比（${state.comparison.length}/4）</a><span>收藏仅存当前浏览器，不上传、不跨设备同步。</span></div><p role="status" class="warning">${escapeHtml(state.notice)}</p>`;
+  return `<div class="selection-toolbar"><label><input type="checkbox" id="favorites-only" ${state.favoritesOnly ? "checked" : ""}> 只看收藏（${favorites.size}）</label><a href="#/compare">独立对比（${state.comparison.length}/4）</a><span class="selection-toolbar-note">收藏仅存当前浏览器</span></div><p role="status" class="warning">${escapeHtml(state.notice)}</p>`;
 }
 function bindActions(root = app) {
   root.querySelectorAll("[data-favorite]").forEach(node => node.addEventListener("click", event => {
@@ -1801,7 +3607,7 @@ function openReader(url) {
   content.scrollTop = 0;
   reader.hidden = false;
   document.body.style.overflow = "hidden";
-  document.querySelectorAll(".app-header, #app, .app-footer").forEach(node => { node.inert = true; });
+  document.querySelectorAll(".app-sidebar, .app-topbar, #app, .app-footer, .mobile-nav, .compare-tray").forEach(node => { node.inert = true; });
   reader.querySelector("[data-close-reader].icon-button").focus();
 }
 function closeReader() {
@@ -1811,7 +3617,7 @@ function closeReader() {
   readerArticle = null; translatedArticle = null;
   reader.hidden = true;
   document.getElementById("reader-content").replaceChildren();
-  document.querySelectorAll(".app-header, #app, .app-footer").forEach(node => { node.inert = false; });
+  document.querySelectorAll(".app-sidebar, .app-topbar, #app, .app-footer, .mobile-nav, .compare-tray").forEach(node => { node.inert = false; });
   document.body.style.overflow = "";
   if (readerTrigger?.isConnected) readerTrigger.focus({ preventScroll: true });
   readerTrigger = null;

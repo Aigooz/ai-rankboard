@@ -5,6 +5,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.google.gson.Gson
+import com.google.gson.JsonParser
+import com.google.gson.annotations.SerializedName
 import com.ai.rankboard.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +63,55 @@ data class SnapshotCheckState(
     val result: SnapshotUpdateResult? = null,
 )
 
+internal data class SnapshotManifest(
+    val dataSha256: String,
+    val revision: Long? = null,
+    val generatedAt: String? = null,
+    val dataUrl: String? = null,
+)
+
+internal data class SnapshotManifestDto(
+    @SerializedName(value = "schemaVersion", alternate = ["schema_version"])
+    val schemaVersion: Int? = null,
+    val revision: Long? = null,
+    @SerializedName(value = "dataSha256", alternate = ["data_sha256"])
+    val dataSha256: String? = null,
+    @SerializedName(value = "generatedAt", alternate = ["generated_at"])
+    val generatedAt: String? = null,
+    @SerializedName(value = "dataUrl", alternate = ["data_url"])
+    val dataUrl: String? = null,
+)
+
+internal fun parseSnapshotRevision(value: String): Long? =
+    value.trim().toLongOrNull()?.takeIf { it in 1..Long.MAX_VALUE }
+
+internal fun snapshotManifestMatches(
+    dataSha256: String?,
+    revision: Long?,
+    currentHash: String?,
+    currentRevision: Long?,
+): Boolean {
+    if (!shouldSkipSnapshotDownload(dataSha256, currentHash)) return false
+    return currentRevision == null || (revision != null && revision == currentRevision)
+}
+
+internal fun snapshotPayloadRevisionMatchesManifest(
+    payloadRevision: Long?,
+    manifestRevision: Long?,
+    requireManifestMatch: Boolean,
+    requirePayloadRevision: Boolean = true,
+): Boolean {
+    if (payloadRevision != null && parseSnapshotRevision(payloadRevision.toString()) == null) {
+        return false
+    }
+    if (!requireManifestMatch) return true
+    val validManifestRevision = manifestRevision?.takeIf {
+        parseSnapshotRevision(it.toString()) != null
+    } ?: return false
+    if (payloadRevision == null) return !requirePayloadRevision
+    return payloadRevision == validManifestRevision
+}
+
 class SnapshotStore(private val context: Context) {
     private val refreshMutex = Mutex()
     private val prefs = context.getSharedPreferences("snapshot_checks", Context.MODE_PRIVATE)
@@ -112,64 +163,142 @@ class SnapshotStore(private val context: Context) {
         _snapshot.value = data
     }
 
-    suspend fun refresh(url: String): SnapshotUpdateResult {
+    suspend fun refresh(
+        url: String,
+        allowOlderRevision: Boolean = false,
+        recordCheckOnFailure: Boolean = false,
+    ): SnapshotUpdateResult {
         if (url.isBlank()) {
             return SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
         }
 
         return refreshMutex.withLock {
-            _checkState.value = _checkState.value.copy(checking = true)
-            _progress.value = SnapshotSyncProgress(SnapshotSyncPhase.CONNECTING)
-            try {
-                val startedAt = System.currentTimeMillis()
-                val result = withContext(Dispatchers.IO) {
-                    refreshRemote(url, startedAt)
-                }
-                val checkedAt = System.currentTimeMillis()
-                val recordedCheckedAt = if (shouldRecordCheckTime(result.status)) {
-                    prefs.edit().putLong("checked_at", checkedAt).apply()
-                    checkedAt
-                } else {
-                    prefs.getLong("checked_at", 0L)
-                }
-                _checkState.value = SnapshotCheckState(checkedAt = recordedCheckedAt, result = result)
-                result
-            } finally {
-                _progress.value = null
-                _checkState.value = _checkState.value.copy(checking = false)
-            }
+            refreshUnderLock(url, allowOlderRevision, recordCheckOnFailure)
         }
     }
 
-    private suspend fun refreshRemote(url: String, startedAt: Long): SnapshotUpdateResult {
+    private suspend fun refreshUnderLock(
+        url: String,
+        allowOlderRevision: Boolean = false,
+        recordCheckOnFailure: Boolean = false,
+    ): SnapshotUpdateResult {
+        _checkState.value = _checkState.value.copy(checking = true)
+        _progress.value = SnapshotSyncProgress(SnapshotSyncPhase.CONNECTING)
+        return try {
+            val startedAt = System.currentTimeMillis()
+            val result = withContext(Dispatchers.IO) {
+                refreshRemote(url, startedAt, allowOlderRevision)
+            }
+            val checkedAt = System.currentTimeMillis()
+            val recordedCheckedAt = if (
+                shouldRecordCheckTime(result.status, recordCheckOnFailure)
+            ) {
+                prefs.edit().putLong("checked_at", checkedAt).apply()
+                checkedAt
+            } else {
+                prefs.getLong("checked_at", 0L)
+            }
+            _checkState.value = SnapshotCheckState(checkedAt = recordedCheckedAt, result = result)
+            result
+        } finally {
+            _progress.value = null
+            _checkState.value = _checkState.value.copy(checking = false)
+        }
+    }
+
+    private suspend fun refreshRemote(
+        url: String,
+        startedAt: Long,
+        allowOlderRevision: Boolean,
+    ): SnapshotUpdateResult {
         val candidates = snapshotSourceCandidates(url, prefs.getString(PREFERRED_HOST_KEY, null))
         if (candidates.isEmpty()) {
             return SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
         }
         var lastError: Exception? = null
         try {
-            // 先只取 84 字节的校验文件：绝大多数检查的结果是"没有变化"，
-            // 没必要每次都下载整份 2.7 MB 快照。
-            // Hash probes run together so one slow or blocked endpoint does not delay all
-            // of the faster mirrors behind it.
-            val hashProbe = probeAuthoritativeHash(candidates, startedAt)
-                ?: throw IllegalStateException("所有数据源均未返回有效校验值")
-            val authoritativeHash = hashProbe.hash
-            val currentHash = currentHash()
-            if (shouldSkipSnapshotDownload(authoritativeHash, currentHash)) {
+            // Manifest first: a tiny, revision-bearing file lets us avoid both the
+            // full JSON body and ambiguous "fastest mirror wins" selection.
+            val manifestProbes = probeSnapshotManifests(candidates, startedAt)
+            val authoritativeManifests = manifestProbes.filter { it.source.isManifestAuthority }
+            // A mirror can accelerate a download but cannot become the source of
+            // truth just by advertising a revision. Without an authoritative
+            // manifest, fall back to a same-source checksum rather than trusting
+            // the mirror's self-reported revision.
+            val newestManifest = authoritativeManifests
+                .maxWithOrNull(manifestComparator())
+            if (newestManifest != null &&
+                shouldRejectSnapshotRevision(
+                    incomingRevision = newestManifest.manifest.revision,
+                    incomingGeneratedAt = newestManifest.manifest.generatedAt,
+                    currentRevision = _snapshot.value.revision,
+                    currentGeneratedAt = _snapshot.value.generatedAt,
+                    allowOlder = allowOlderRevision,
+                )
+            ) {
+                return SnapshotUpdateResult(
+                    SnapshotUpdateStatus.UP_TO_DATE,
+                    "已是最新，忽略较旧镜像（${elapsedSeconds(startedAt)} 秒）",
+                )
+            }
+            if (newestManifest != null && newestManifest.manifest.matches(
+                    currentHash = currentHash(),
+                    currentRevision = _snapshot.value.revision,
+                )
+            ) {
                 return SnapshotUpdateResult(
                     SnapshotUpdateStatus.UP_TO_DATE,
                     "已是最新，无需下载（${elapsedSeconds(startedAt)} 秒）",
                 )
             }
 
-            // 先下载刚刚成功返回校验值的入口，避免校验阶段选中了快速镜像，
-            // 下载阶段却又回到一个较慢的官方地址。
-            val downloadCandidates = listOf(hashProbe.source) +
-                candidates.filterNot { it.url == hashProbe.source.url }
+            // Existing sources without a manifest keep the original checksum path.
+            val hashProbe = if (newestManifest != null) {
+                SnapshotHashProbe(newestManifest.manifest.dataSha256, newestManifest.source)
+            } else {
+                probeLegacyHash(candidates, startedAt)
+                    ?: throw IllegalStateException("所有权威数据源均未返回可用校验值")
+            }
+            val authoritativeHash = hashProbe.hash
+            val currentHash = currentHash()
+            if (
+                shouldSkipSnapshotDownload(authoritativeHash, currentHash) &&
+                (
+                    newestManifest == null ||
+                        newestManifest.manifest.matches(
+                            currentHash = currentHash,
+                            currentRevision = _snapshot.value.revision,
+                        )
+                    )
+            ) {
+                return SnapshotUpdateResult(
+                    SnapshotUpdateStatus.UP_TO_DATE,
+                    "已是最新，无需下载（${elapsedSeconds(startedAt)} 秒）",
+                )
+            }
+
+            // Prefer the manifest-selected origin, then every mirror. Each response
+            // must match the same manifest hash before it can replace local data.
+            val manifestDownloadUrls = authoritativeManifests.mapNotNull {
+                it.manifest.resolvedDataUrl(it.manifestUrl)
+            }.distinct()
+            val downloadCandidates = (
+                manifestDownloadUrls.map { SnapshotSource(it, "manifest 数据地址") } +
+                    listOf(hashProbe.source) +
+                    candidates
+                ).distinctBy { it.url }.toMutableList()
+            if (newestManifest == null) {
+                // A legacy checksum is trusted only together with bytes from the
+                // same origin. Mixing a mirror's checksum with another host's data
+                // would not authenticate a manifest and is unsafe.
+                downloadCandidates.clear()
+                downloadCandidates.add(hashProbe.source)
+            }
             // 每个入口都必须匹配同一个可信校验值，响应异常时可以安全切换到下一个源。
+            var lastCandidate: SnapshotSource? = null
             for (candidate in downloadCandidates) {
                 try {
+                    lastCandidate = candidate
                     val jsonBytes = httpBytes(
                         withCacheBust(candidate.url, startedAt),
                         candidate.label,
@@ -185,7 +314,14 @@ class SnapshotStore(private val context: Context) {
                         throw IllegalStateException("snapshot checksum mismatch")
                     }
                     _progress.value = SnapshotSyncProgress(SnapshotSyncPhase.PARSING, candidate.label)
-                    val result = applySnapshot(jsonBytes, authoritativeHash)
+                    val result = applySnapshot(
+                        jsonBytes = jsonBytes,
+                        expectedHash = authoritativeHash,
+                        allowOlderRevision = allowOlderRevision,
+                        manifestRevision = newestManifest?.manifest?.revision,
+                        requireManifestRevisionMatch = newestManifest != null,
+                        requirePayloadRevision = newestManifest?.manifest?.revision != null,
+                    )
                     rememberPreferredHost(candidate)
                     return result.copy(message = "${result.message}（${elapsedSeconds(startedAt)} 秒）")
                 } catch (exc: CancellationException) {
@@ -193,6 +329,12 @@ class SnapshotStore(private val context: Context) {
                 } catch (exc: Exception) {
                     lastError = exc
                 }
+            }
+            if (newestManifest == null && lastCandidate != null) {
+                return SnapshotUpdateResult(
+                    SnapshotUpdateStatus.ERROR,
+                    "同源校验文件与快照不一致，已拒绝未认证数据（${elapsedSeconds(startedAt)} 秒）",
+                )
             }
             throw lastError ?: IllegalStateException("所有数据源均不可用")
         } catch (exc: CancellationException) {
@@ -212,16 +354,81 @@ class SnapshotStore(private val context: Context) {
         val source: SnapshotSource,
     )
 
+    private data class SnapshotManifestProbe(
+        val manifest: SnapshotManifest,
+        val source: SnapshotSource,
+        val manifestUrl: String,
+    )
+
+    private fun SnapshotManifest.matches(currentHash: String?, currentRevision: Long?): Boolean =
+        snapshotManifestMatches(
+            dataSha256 = dataSha256,
+            revision = revision,
+            currentHash = currentHash,
+            currentRevision = currentRevision,
+        )
+
+    private fun SnapshotManifest.resolvedDataUrl(manifestUrl: String): String? =
+        resolveSnapshotManifestDataUrl(manifestUrl, dataUrl)
+
+    private fun manifestComparator(): Comparator<SnapshotManifestProbe> {
+        return compareBy<SnapshotManifestProbe> {
+            it.manifest.revision ?: Long.MIN_VALUE
+        }.thenBy {
+            parseIsoInstant(it.manifest.generatedAt)?.toEpochMilli() ?: Long.MIN_VALUE
+        }.thenByDescending {
+            // Prefer the official source when two mirrors advertise the same revision.
+            it.source.host == "raw.githubusercontent.com"
+        }
+    }
+
     /**
-     * Probe checksum endpoints concurrently. Give the official raw endpoint a short
-     * priority window so a stale CDN mirror cannot make the app roll back to older
-     * data, then fall back to the first healthy mirror when GitHub is unavailable.
+     * Probe manifests concurrently and retain every valid candidate. A CDN can
+     * regress while GitHub is updated, so selection is by monotonic revision and
+     * then generation time, never by whichever response arrived first.
      */
-    private suspend fun probeAuthoritativeHash(
+    private suspend fun probeSnapshotManifests(
+        candidates: List<SnapshotSource>,
+        startedAt: Long,
+    ): List<SnapshotManifestProbe> = supervisorScope {
+        val probes = candidates.filter { it.isManifestAuthority }.map { candidate ->
+            async(Dispatchers.IO) {
+                for (manifestUrl in listOf(snapshotManifestUrl(candidate.url)).distinct()) {
+                    try {
+                        val text = httpBytes(
+                            withCacheBust(manifestUrl, startedAt),
+                            candidate.label,
+                            httpClient = hashClient,
+                        ).decodeToString()
+                        parseSnapshotManifestResponse(text)?.let {
+                            return@async SnapshotManifestProbe(it, candidate, manifestUrl)
+                        }
+                    } catch (exc: CancellationException) {
+                        throw exc
+                    } catch (_: Exception) {
+                        // Try the checksum-only compatibility endpoint next.
+                    }
+                }
+                null
+            }
+        }
+        probes.awaitAllOrNull().filterNotNull()
+    }
+
+    private suspend fun <T> List<Deferred<T>>.awaitAllOrNull(): List<T?> =
+        map { deferred -> withTimeoutOrNull(12_000L) { deferred.await() } }
+
+    /**
+     * Probe checksums concurrently, but never allow a mirror checksum to become
+     * the authority for a different host's payload. Without an authoritative
+     * manifest, a legacy response is accepted only together with its own source.
+     */
+    private suspend fun probeLegacyHash(
         candidates: List<SnapshotSource>,
         startedAt: Long,
     ): SnapshotHashProbe? = supervisorScope {
-        val probes = candidates.map { candidate ->
+        val authoritativeCandidates = candidates.filter { it.isManifestAuthority }
+        val probes = authoritativeCandidates.map { candidate ->
             candidate to async(Dispatchers.IO) {
                 try {
                     _progress.value = SnapshotSyncProgress(SnapshotSyncPhase.CONNECTING, candidate.label)
@@ -240,24 +447,7 @@ class SnapshotStore(private val context: Context) {
                 }
             }
         }
-        val official = probes.firstOrNull { it.first.host == "raw.githubusercontent.com" }
-        if (official != null) {
-            val officialHash = withTimeoutOrNull(2_000L) {
-                official.second.await().getOrNull()
-            }
-            if (isSha256(officialHash.orEmpty())) {
-                probes.filter { it.second != official.second }.forEach { it.second.cancel() }
-                return@supervisorScope SnapshotHashProbe(officialHash.orEmpty(), official.first)
-            }
-            // A timeout cancels the await, not necessarily the underlying request.
-            // Stop the slow official probe before waiting for mirror results.
-            official.second.cancel()
-        }
-
-        val pending = probes
-            .filter { it.second != official?.second }
-            .map { it.second }
-            .toMutableSet()
+        val pending = probes.map { it.second }.toMutableSet()
         while (pending.isNotEmpty()) {
             val completed = withTimeoutOrNull(12_000L) {
                 select<Triple<SnapshotSource, Deferred<Result<String>>, Result<String>>> {
@@ -277,10 +467,39 @@ class SnapshotStore(private val context: Context) {
     }
 
     /** 校验通过后写入本地并返回结果；只有内容真的变化才报告更新。 */
-    private fun applySnapshot(jsonBytes: ByteArray, expectedHash: String): SnapshotUpdateResult {
+    private fun applySnapshot(
+        jsonBytes: ByteArray,
+        expectedHash: String,
+        allowOlderRevision: Boolean,
+        manifestRevision: Long? = null,
+        requireManifestRevisionMatch: Boolean = false,
+        requirePayloadRevision: Boolean = false,
+    ): SnapshotUpdateResult {
         val parsed = parse(jsonBytes) ?: throw IllegalStateException("snapshot parse failed")
         if (parsed.schemaVersion !in 1..3 || parsed.boards.isEmpty()) {
             throw IllegalStateException("unsupported snapshot schema ${parsed.schemaVersion}")
+        }
+        if (!snapshotPayloadRevisionMatchesManifest(
+                payloadRevision = parsed.revision,
+                manifestRevision = manifestRevision,
+                requireManifestMatch = requireManifestRevisionMatch,
+                requirePayloadRevision = requirePayloadRevision,
+            )
+        ) {
+            throw IllegalStateException("snapshot revision does not match manifest")
+        }
+        if (shouldRejectSnapshotRevision(
+                incomingRevision = parsed.revision,
+                incomingGeneratedAt = parsed.generatedAt,
+                currentRevision = _snapshot.value.revision,
+                currentGeneratedAt = _snapshot.value.generatedAt,
+                allowOlder = allowOlderRevision,
+            )
+        ) {
+            return SnapshotUpdateResult(
+                SnapshotUpdateStatus.UP_TO_DATE,
+                "已是最新，忽略较旧快照",
+            )
         }
 
         // 与旧快照对比找出新增模型；旧快照为空（首装）时不提示，避免全部算作新增。
@@ -320,14 +539,24 @@ class SnapshotStore(private val context: Context) {
         onProgress: ((Long, Long) -> Unit)? = null,
         httpClient: OkHttpClient = client,
     ): ByteArray = suspendCancellableCoroutine { continuation ->
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github.raw")
+        val acceptsGithubContents = hostOf(url) == "api.github.com"
+        val request = runCatching {
+            Request.Builder()
+                .url(url)
+        }.getOrElse { exc ->
+            continuation.resumeWithException(exc)
+            return@suspendCancellableCoroutine
+        }
+        val builtRequest = request
+            .header(
+                "Accept",
+                if (acceptsGithubContents) "application/vnd.github.raw+json" else "application/vnd.github.raw",
+            )
             .header("User-Agent", "AI-Rankboard/${BuildConfig.VERSION_NAME}")
             .header("Cache-Control", "no-cache")
             .header("Pragma", "no-cache")
             .build()
-        val call = httpClient.newCall(request)
+        val call = httpClient.newCall(builtRequest)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, exc: IOException) {
@@ -466,9 +695,9 @@ class SnapshotStore(private val context: Context) {
         }.getOrThrow()
     }
 
-    fun scheduleDailyUpdate(url: String, intervalHours: Int = 6) {
+    fun scheduleDailyUpdate(url: String, intervalHours: Int = 1) {
         if (url.isBlank()) return
-        val safeHours = intervalHours.coerceIn(6, 7 * 24)
+        val safeHours = intervalHours.coerceIn(1, 7 * 24)
         val request = PeriodicWorkRequestBuilder<SnapshotUpdateWorker>(safeHours.toLong(), TimeUnit.HOURS)
             .setInputData(androidx.work.Data.Builder().putString(SnapshotUpdateWorker.KEY_URL, url).build())
             .setConstraints(
@@ -489,14 +718,50 @@ class SnapshotStore(private val context: Context) {
         )
     }
 
-    suspend fun refreshIfDue(url: String, intervalHours: Int = 6): SnapshotUpdateResult {
-        if (!isCheckDue(prefs.getLong("checked_at", 0L), intervalHours)) {
-            return SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "榜单快照未到检查周期")
+    suspend fun refreshIfDue(url: String, intervalHours: Int = 1): SnapshotUpdateResult {
+        return refreshMutex.withLock {
+            if (!isCheckDue(prefs.getLong("checked_at", 0L), intervalHours)) {
+                return@withLock SnapshotUpdateResult(
+                    SnapshotUpdateStatus.SKIPPED,
+                    "榜单快照未到检查周期",
+                )
+            }
+            if (url.isBlank()) {
+                return@withLock SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
+            }
+            // A scheduled/manual attempt that fails should still consume its
+            // cadence; otherwise every resume can immediately retry the same
+            // dead endpoint. Foreground checks use their own shorter throttle.
+            refreshUnderLock(url, recordCheckOnFailure = true)
         }
-        return refresh(url)
     }
 
-    fun setDailyUpdateEnabled(enabled: Boolean, url: String, intervalHours: Int = 6) {
+    /** Foreground checks are intentionally separate from the user-selected WorkManager cadence. */
+    suspend fun refreshIfForegroundDue(
+        url: String,
+        minIntervalMinutes: Int = FOREGROUND_CHECK_MINUTES,
+    ): SnapshotUpdateResult {
+        return refreshMutex.withLock {
+            // Read and stamp the interval while holding the mutex. Otherwise
+            // concurrent resumes can all pass the stale check and queue
+            // duplicate network probes behind one another.
+            val checkedAt = System.currentTimeMillis()
+            if (!isForegroundCheckDue(
+                    checkedAtMillis = prefs.getLong("checked_at", 0L),
+                    nowMillis = checkedAt,
+                    minIntervalMinutes = minIntervalMinutes,
+                )) {
+                return@withLock SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "前台检查尚未到 15 分钟")
+            }
+            if (url.isBlank()) {
+                return@withLock SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
+            }
+            prefs.edit().putLong("checked_at", checkedAt).apply()
+            refreshUnderLock(url, recordCheckOnFailure = true)
+        }
+    }
+
+    fun setDailyUpdateEnabled(enabled: Boolean, url: String, intervalHours: Int = 1) {
         if (enabled) {
             scheduleDailyUpdate(url, intervalHours)
         } else {
@@ -507,11 +772,13 @@ class SnapshotStore(private val context: Context) {
     companion object {
         const val SNAPSHOT_FILE_NAME = "leaderboards.json"
         const val SNAPSHOT_HASH_FILE_NAME = "leaderboards.json.sha256"
+        const val SNAPSHOT_MANIFEST_FILE_NAME = "leaderboards.manifest.json"
         const val ASSET_SNAPSHOT_FILE = "leaderboards.json"
         const val ASSET_SNAPSHOT_HASH = "leaderboards.json.sha256"
         const val DAILY_UPDATE_WORK = "snapshot-daily-update"
         const val SNAPSHOT_APP_VERSION_KEY = "snapshot_app_version"
         private const val PREFERRED_HOST_KEY = "preferred_host"
+        const val FOREGROUND_CHECK_MINUTES = 15
 
         fun shouldDiscardDownloadedSnapshot(recordedVersionCode: Int, currentVersionCode: Int): Boolean =
             recordedVersionCode < currentVersionCode
@@ -529,17 +796,147 @@ class SnapshotStore(private val context: Context) {
             checkedAtMillis: Long,
             intervalHours: Int,
             nowMillis: Long = System.currentTimeMillis(),
+            minIntervalMinutes: Int = 0,
         ): Boolean {
             if (checkedAtMillis <= 0L) return true
-            return nowMillis - checkedAtMillis >= intervalHours.coerceAtLeast(1) * 60L * 60L * 1000L
+            // A clock rollback must not suppress the scheduled check until
+            // wall time catches up with the stored timestamp.
+            if (nowMillis < checkedAtMillis) return true
+            val intervalMs = intervalHours.coerceAtLeast(1) * 60L * 60L * 1000L
+            val minimumMs = minIntervalMinutes.coerceAtLeast(0) * 60L * 1000L
+            return nowMillis - checkedAtMillis >= intervalMs &&
+                nowMillis - checkedAtMillis >= minimumMs
         }
 
-        fun shouldRecordCheckTime(status: SnapshotUpdateStatus): Boolean =
-            status == SnapshotUpdateStatus.UPDATED || status == SnapshotUpdateStatus.UP_TO_DATE
+        fun scheduledIntervalHours(intervalHours: Int): Int = intervalHours.coerceIn(1, 7 * 24)
+
+        fun isForegroundCheckDue(
+            checkedAtMillis: Long,
+            nowMillis: Long = System.currentTimeMillis(),
+            minIntervalMinutes: Int = FOREGROUND_CHECK_MINUTES,
+        ): Boolean {
+            if (checkedAtMillis <= 0L) return true
+            // A clock rollback must not suppress foreground checks indefinitely.
+            if (nowMillis < checkedAtMillis) return true
+            return nowMillis - checkedAtMillis >=
+                minIntervalMinutes.coerceAtLeast(0) * 60L * 1000L
+        }
+
+        fun shouldRecordCheckTime(
+            status: SnapshotUpdateStatus,
+            recordFailure: Boolean = false,
+        ): Boolean = status == SnapshotUpdateStatus.UPDATED ||
+            status == SnapshotUpdateStatus.UP_TO_DATE ||
+            (recordFailure && status == SnapshotUpdateStatus.ERROR)
 
         fun hashUrl(url: String): String = snapshotHashUrl(url)
 
-        private fun parseInstant(value: String?): Instant? {
+        fun manifestUrl(url: String): String = snapshotManifestUrl(url)
+
+        fun manifestHashUrl(url: String): String = snapshotManifestHashUrl(url)
+
+        internal fun shouldRejectSnapshotRevision(
+            incomingRevision: Long?,
+            incomingGeneratedAt: String?,
+            currentRevision: Long?,
+            currentGeneratedAt: String?,
+            allowOlder: Boolean,
+        ): Boolean {
+            if (allowOlder) return false
+            if (
+                incomingRevision != null &&
+                parseSnapshotRevision(incomingRevision.toString()) == null
+            ) {
+                return true
+            }
+            if (currentRevision != null && parseSnapshotRevision(currentRevision.toString()) == null) {
+                return true
+            }
+            if (incomingRevision != null && currentRevision != null) {
+                return incomingRevision < currentRevision
+            }
+            if (currentRevision != null) {
+                // An unversioned update cannot replace a revision-tracked cache.
+                return true
+            }
+            val incoming = parseIsoInstant(incomingGeneratedAt)
+            val current = parseIsoInstant(currentGeneratedAt)
+            return incoming != null && current != null && incoming < current
+        }
+
+        internal fun parseSnapshotManifestResponse(content: String): SnapshotManifest? {
+            val decoded = decodeGitHubContentsContent(content) ?: return null
+            return parseSnapshotManifest(decoded)
+        }
+
+        internal fun decodeGitHubContentsContent(content: String): String? {
+            val trimmed = content.trim()
+            if (!trimmed.startsWith("{")) return content
+            return runCatching {
+                val envelope = JsonParser.parseString(trimmed).asJsonObject
+                val encoded = envelope.get("content")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: return content
+                val encoding = envelope.get("encoding")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: return null
+                if (!encoding.equals("base64", ignoreCase = true)) return null
+                val normalized = encoded.filterNot(Char::isWhitespace)
+                if (normalized.isBlank()) return null
+                java.util.Base64.getDecoder().decode(normalized).decodeToString()
+            }.getOrNull()
+        }
+
+        internal fun parseSnapshotManifest(content: String): SnapshotManifest? {
+            val trimmed = content.trim()
+            if (trimmed.startsWith("{")) {
+                return runCatching {
+                    val parsed = JsonParser.parseString(trimmed).asJsonObject
+                    val revisionValue = parsed.get("revision")
+                    if (
+                        revisionValue != null &&
+                        (!revisionValue.isJsonPrimitive || !revisionValue.asJsonPrimitive.isNumber)
+                    ) {
+                        return null
+                    }
+                    val dto = Gson().fromJson(parsed, SnapshotManifestDto::class.java)
+                        ?: return null
+                    val hash = dto.dataSha256?.trim().orEmpty()
+                    if (!isSha256(hash)) return null
+                    if (dto.schemaVersion != null && dto.schemaVersion != 1) return null
+                    val revision = dto.revision?.let {
+                        parseSnapshotRevision(it.toString()) ?: return null
+                    }
+                    SnapshotManifest(
+                        dataSha256 = hash.lowercase(),
+                        revision = revision,
+                        generatedAt = dto.generatedAt?.trim()?.takeIf { it.isNotBlank() },
+                        dataUrl = dto.dataUrl?.trim()?.takeIf { it.isNotBlank() },
+                    )
+                }.getOrNull()
+            }
+            // Future .sha256-only manifests can carry optional key=value metadata.
+            val first = trimmed.split(Regex("\\s+")).firstOrNull()
+                ?.takeIf(::isSha256)
+                .orEmpty()
+            if (first.isBlank()) return null
+            val fields = trimmed.lineSequence()
+                .flatMap { it.split(Regex("\\s+")).asSequence() }
+                .mapNotNull { token ->
+                    val separator = token.indexOf('=').takeIf { it > 0 } ?: return@mapNotNull null
+                    token.substring(0, separator).lowercase() to token.substring(separator + 1)
+                }
+                .toMap()
+            val revision = fields["revision"]?.let {
+                parseSnapshotRevision(it) ?: return null
+            }
+            return SnapshotManifest(
+                dataSha256 = first,
+                revision = revision,
+                generatedAt = fields["generatedat"] ?: fields["generated_at"],
+                dataUrl = fields["dataurl"] ?: fields["data_url"],
+            )
+        }
+
+        private fun parseIsoInstant(value: String?): Instant? {
             val text = value?.trim().orEmpty()
             if (text.isBlank()) return null
             return runCatching { Instant.parse(text) }
@@ -551,5 +948,7 @@ class SnapshotStore(private val context: Context) {
                 }
                 .getOrNull()
         }
+
+        private fun parseInstant(value: String?): Instant? = parseIsoInstant(value)
     }
 }

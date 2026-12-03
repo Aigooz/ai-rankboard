@@ -43,14 +43,6 @@ class RankboardApp : Application() {
             settings.snapshotFrequency.hours,
         )
 
-        // WorkManager 会被系统合并或延后；打开 App 时补一次到期检查，保证数据尽早更新。
-        settingsScope.launch(Dispatchers.IO) {
-            snapshotStore.refreshIfDue(
-                settings.snapshotUrl.ifBlank { BuildConfig.SNAPSHOT_URL },
-                settings.snapshotFrequency.hours,
-            )
-        }
-
         // 更新状态跨界面共享；设置里切换提醒或更新源时也无需各界面单独重启检查。
         settingsScope.launch {
             settingsStore.settings

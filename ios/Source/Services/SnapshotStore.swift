@@ -1,9 +1,78 @@
 import Foundation
 import CryptoKit
 
+struct iOSSnapshotManifest: Decodable {
+    var schemaVersion: Int?
+    var revision: Int64?
+    var dataSha256: String?
+    var generatedAt: String?
+    var dataUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case schemaVersionSnake = "schema_version"
+        case revision
+        case dataSha256
+        case dataSha256Snake = "data_sha256"
+        case generatedAt
+        case generatedAtSnake = "generated_at"
+        case dataUrl
+        case dataUrlSnake = "data_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            ?? container.decodeIfPresent(Int.self, forKey: .schemaVersionSnake)
+        revision = try container.decodeIfPresent(Int64.self, forKey: .revision)
+        dataSha256 = try container.decodeIfPresent(String.self, forKey: .dataSha256)
+            ?? container.decodeIfPresent(String.self, forKey: .dataSha256Snake)
+        generatedAt = try container.decodeIfPresent(String.self, forKey: .generatedAt)
+            ?? container.decodeIfPresent(String.self, forKey: .generatedAtSnake)
+        dataUrl = try container.decodeIfPresent(String.self, forKey: .dataUrl)
+            ?? container.decodeIfPresent(String.self, forKey: .dataUrlSnake)
+    }
+
+    init(
+        schemaVersion: Int? = 1,
+        revision: Int64?,
+        dataSha256: String,
+        generatedAt: String?,
+        dataUrl: String?
+    ) {
+        self.schemaVersion = schemaVersion
+        self.revision = revision
+        self.dataSha256 = dataSha256
+        self.generatedAt = generatedAt
+        self.dataUrl = dataUrl
+    }
+
+    var normalizedDataSHA256: String? {
+        let hash = dataSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return Self.isSHA256(hash) ? hash : nil
+    }
+
+    static func isSHA256(_ value: String) -> Bool {
+        value.count == 64 && value.allSatisfy(\.isHexDigit)
+    }
+}
+
+enum iOSSnapshotSelection {
+    case upToDate(URL)
+    case download(manifest: iOSSnapshotManifest, manifestURL: URL, dataURL: URL?)
+    case legacy(dataURL: URL?, hashURL: URL, expectedHash: String)
+}
+
+struct iOSManifestCandidate {
+    let manifest: iOSSnapshotManifest
+    let manifestURL: URL
+    let sourceURL: URL
+}
+
 @MainActor
 final class SnapshotStore: ObservableObject {
-    static let defaultRemoteURL = "https://api.github.com/repos/Aigooz/ai-rankboard/contents/leaderboards.json?ref=main"
+    static let defaultRemoteURL = "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.json"
+    static let resumeRefreshMinimumSeconds: TimeInterval = 15 * 60
 
     @Published private(set) var snapshot: Snapshot = .empty
     @Published private(set) var isLoading = false
@@ -15,6 +84,8 @@ final class SnapshotStore: ObservableObject {
     private let remoteURLKey = "remoteSnapshotURL"
     private let legacyRemoteTokenKey = "remoteSnapshotToken"
     private let lastRefreshKey = "lastSnapshotRefreshAt"
+    private let lastCheckAttemptKey = "lastSnapshotCheckAttemptAt"
+    private var refreshInFlight = false
 
     var remoteURLString: String {
         get { UserDefaults.standard.string(forKey: remoteURLKey) ?? Self.defaultRemoteURL }
@@ -45,6 +116,164 @@ final class SnapshotStore: ObservableObject {
         }
     }
 
+    static func shouldCheckOnResume(
+        lastAttempt: Date?,
+        now: Date = Date(),
+        minimumSeconds: TimeInterval = resumeRefreshMinimumSeconds
+    ) -> Bool {
+        guard let lastAttempt else { return true }
+        // A clock rollback must not suppress foreground checks until wall time
+        // catches up with the stored timestamp.
+        if now < lastAttempt { return true }
+        return now.timeIntervalSince(lastAttempt) >= maximum(0, minimumSeconds)
+    }
+
+    static func manifestURL(for dataURL: URL) -> URL? {
+        manifestURLs(for: dataURL).first
+    }
+
+    nonisolated static func manifestURLs(for dataURL: URL) -> [URL] {
+        guard var components = URLComponents(url: dataURL, resolvingAgainstBaseURL: false) else {
+            return []
+        }
+        guard let filename = components.path.split(separator: "/").last, !filename.isEmpty else {
+            return []
+        }
+        let base = String(components.path.dropLast(filename.count))
+        // Look for a sidecar named after the configured snapshot as well as
+        // the default name; this keeps custom `*.json` endpoints working.
+        let sidecar = base + "leaderboards.manifest.json"
+        components.path = sidecar
+        let jsonURL = components.url
+        components.path = sidecar + ".sha256"
+        let namedManifest = components.url
+        components.path = base + String(filename) + ".manifest.json"
+        let customJSON = components.url
+        components.path = base + String(filename) + ".manifest.json.sha256"
+        return [jsonURL, customJSON, namedManifest, components.url].compactMap { $0 }
+    }
+
+    nonisolated static func hashURL(for dataURL: URL) -> URL? {
+        guard var components = URLComponents(url: dataURL, resolvingAgainstBaseURL: false),
+              components.path.split(separator: "/").last != nil else {
+            return nil
+        }
+        // Keep custom snapshot filenames working; only append the checksum suffix.
+        components.path += ".sha256"
+        return components.url
+    }
+
+    static func sourceCandidates(for configuredURL: URL) -> [URL] {
+        let rawPrefix = "https://raw.githubusercontent.com/"
+        let host = configuredURL.host?.lowercased() ?? ""
+        guard configuredURL.scheme?.lowercased() == "https",
+              host == "raw.githubusercontent.com"
+        else {
+            return [configuredURL]
+        }
+        var candidates = [configuredURL]
+        let absolute = configuredURL.absoluteString
+        if absolute.hasPrefix(rawPrefix) {
+            let suffix = absolute.dropFirst(rawPrefix.count)
+            candidates.append(URL(string: "https://cdn.jsdelivr.net/gh/\(suffix)")!)
+            candidates.append(URL(string: "https://gh-proxy.com/\(absolute)")!)
+            candidates.append(URL(string: "https://ghfast.top/\(absolute)")!)
+        }
+        return candidates
+    }
+
+    static func resolveRelativeDataURL(_ declared: String?, manifestURL: URL) -> URL? {
+        let value = declared?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if value.hasPrefix("//")
+            || value.contains("\\")
+            || value.range(of: #"[\u0000-\u0020\u007f]"#, options: .regularExpression) != nil {
+            return nil
+        }
+        guard let resolved = URL(
+            string: value.isEmpty ? "leaderboards.json" : value,
+            relativeTo: manifestURL
+        )?.absoluteURL else {
+            return nil
+        }
+        return resolved.scheme?.lowercased() == "https" && resolved.host == manifestURL.host ? resolved : nil
+    }
+
+    static func compareManifests(_ left: iOSManifestCandidate, _ right: iOSManifestCandidate) -> Bool {
+        let leftRevision = left.manifest.revision ?? .min
+        let rightRevision = right.manifest.revision ?? .min
+        if leftRevision != rightRevision { return leftRevision < rightRevision }
+        let leftDate = left.manifest.generatedAt.flatMap(parseISO8601Date)?.timeIntervalSince1970 ?? .leastNonzeroMagnitude
+        let rightDate = right.manifest.generatedAt.flatMap(parseISO8601Date)?.timeIntervalSince1970 ?? .leastNonzeroMagnitude
+        return leftDate < rightDate
+    }
+
+    static func isPublishAuthority(_ candidate: iOSManifestCandidate, configuredURL: URL) -> Bool {
+        let host = candidate.sourceURL.host?.lowercased() ?? ""
+        return host == "raw.githubusercontent.com"
+            || host == "api.github.com"
+            || (candidate.sourceURL == configuredURL
+                && !["cdn.jsdelivr.net", "gh-proxy.com", "ghfast.top"].contains(host))
+    }
+
+    static func rejectOlder(
+        revision: Int64?,
+        generatedAt: String?,
+        currentRevision: Int64?,
+        currentGeneratedAt: String?,
+        allowOlder: Bool = false
+    ) -> Bool {
+        if allowOlder { return false }
+        if let revision, let currentRevision { return revision < currentRevision }
+        guard let generated = generatedAt.flatMap(parseISO8601Date),
+              let current = currentGeneratedAt.flatMap(parseISO8601Date) else {
+            return false
+        }
+        return generated < current
+    }
+
+    nonisolated static func legacyHash(from text: String) -> String? {
+        let hash = text.split(whereSeparator: \.isWhitespace).first.map(String.init)?.lowercased() ?? ""
+        return iOSSnapshotManifest.isSHA256(hash) ? hash : nil
+    }
+
+    nonisolated static func parseManifest(_ text: String) -> iOSSnapshotManifest? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8),
+                  let manifest = try? JSONDecoder().decode(iOSSnapshotManifest.self, from: data),
+                  manifest.schemaVersion == nil || manifest.schemaVersion == 1,
+                  manifest.normalizedDataSHA256 != nil,
+                  manifest.revision.map({ $0 > 0 }) ?? true else {
+                return nil
+            }
+            return manifest
+        }
+        guard let hash = legacyHash(from: trimmed) else { return nil }
+        let fields = trimmed.split(whereSeparator: \.isWhitespace).reduce(into: [String: String]()) { result, token in
+            let value = String(token)
+            guard let separator = value.firstIndex(of: "=") else { return }
+            result[value[..<separator].lowercased()] = String(value[value.index(after: separator)...])
+        }
+        return iOSSnapshotManifest(
+            schemaVersion: nil,
+            revision: fields["revision"].flatMap(Int64.init).flatMap { $0 > 0 ? $0 : nil },
+            dataSha256: hash,
+            generatedAt: fields["generatedat"] ?? fields["generated_at"],
+            dataUrl: fields["dataurl"] ?? fields["data_url"]
+        )
+    }
+
+    static func parseISO8601Date(_ value: String) -> Date? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
+
     init() {
         Task {
             await loadInitial()
@@ -59,6 +288,12 @@ final class SnapshotStore: ObservableObject {
         loadBundledSnapshot()
     }
 
+    func refreshIfForegroundDue() async {
+        let last = UserDefaults.standard.object(forKey: lastCheckAttemptKey) as? Date
+        guard Self.shouldCheckOnResume(lastAttempt: last) else { return }
+        await refresh()
+    }
+
     func loadBundledSnapshot() {
         guard let url = Bundle.main.url(forResource: "leaderboards", withExtension: "json"),
               let data = try? Data(contentsOf: url) else {
@@ -71,6 +306,15 @@ final class SnapshotStore: ObservableObject {
     private func loadDownloadedSnapshot() -> Bool {
         let url = downloadedJSONURL
         guard let data = try? Data(contentsOf: url) else {
+            return false
+        }
+        // A downloaded snapshot without its checksum sidecar is unverified and
+        // must not replace the bundled snapshot on the next launch.
+        guard let hashText = try? String(contentsOf: downloadedHashURL, encoding: .ascii),
+              let expectedHash = Self.legacyHash(from: hashText),
+              verify(data, expectedHash: expectedHash) else {
+            try? fileManager.removeItem(at: url)
+            try? fileManager.removeItem(at: downloadedHashURL)
             return false
         }
         return decodeAndApply(data, downloaded: true)
@@ -88,6 +332,7 @@ final class SnapshotStore: ObservableObject {
     }
 
     func refresh() async {
+        if refreshInFlight { return }
         let urlString = remoteURLString.isEmpty
             ? Self.defaultRemoteURL
             : remoteURLString
@@ -96,33 +341,56 @@ final class SnapshotStore: ObservableObject {
             return
         }
         isLoading = true
+        refreshInFlight = true
         defer { isLoading = false }
-        lastCheckedAt = Date()
+        defer { refreshInFlight = false }
+        let attempt = Date()
+        lastCheckedAt = attempt
+        UserDefaults.standard.set(attempt, forKey: lastCheckAttemptKey)
 
         do {
-            let expectedHash = try await remoteHash(for: url)
-            if let existing = try? Data(contentsOf: downloadedJSONURL),
-               verify(existing, expectedHash: expectedHash) {
+            let selection = try await selectRemoteSnapshot(configuredURL: url)
+            switch selection {
+            case .upToDate:
                 message = "榜单数据已是最新"
                 UserDefaults.standard.set(Date(), forKey: lastRefreshKey)
                 return
-            }
-            let (data, _) = try await URLSession.shared.data(for: request(for: url))
-            guard verify(data, expectedHash: expectedHash) else {
-                message = "远端数据校验失败"
-                return
-            }
-            guard let decoded = try? decoder.decode(Snapshot.self, from: data) else {
-                message = "远端数据解析失败"
-                return
-            }
-            guard decoded.schemaVersion >= 1, !decoded.boards.isEmpty else {
-                message = "远端数据版本不支持"
-                return
+            case let .download(manifest, manifestURL, declaredDataURL):
+                let expectedHash = manifest.normalizedDataSHA256!
+                let data = try await downloadSnapshotData(
+                    manifest: manifest,
+                    manifestURL: manifestURL,
+                    preferredDataURL: declaredDataURL,
+                    configuredURL: url,
+                    expectedHash: expectedHash
+                )
+                try applyRemoteSnapshot(
+                    data,
+                    expectedHash: expectedHash,
+                    expectedRevision: manifest.revision
+                )
+            case let .legacy(dataURL, _, expectedHash):
+                if let existing = try? Data(contentsOf: downloadedJSONURL),
+                   verify(existing, expectedHash: expectedHash) {
+                    message = "榜单数据已是最新"
+                    UserDefaults.standard.set(Date(), forKey: lastRefreshKey)
+                    return
+                }
+                // The authoritative checksum may come from GitHub while the
+                // bytes are fetched from a faster mirror. Every endpoint must
+                // match that same checksum before it can be applied.
+                var accepted: Data?
+                for endpoint in Self.sourceCandidates(for: dataURL ?? url) {
+                    if let candidate = try? await fetchData(endpoint, source: endpoint),
+                       verify(candidate, expectedHash: expectedHash) {
+                        accepted = candidate
+                        break
+                    }
+                }
+                guard let data = accepted else { throw SnapshotError.invalidHash }
+                try applyRemoteSnapshot(data, expectedHash: expectedHash)
             }
             try? fileManager.createDirectory(at: documentsDirectory, withIntermediateDirectories: true)
-            try data.write(to: downloadedJSONURL, options: .atomic)
-            snapshot = decoded
             message = "榜单数据已更新"
             UserDefaults.standard.set(Date(), forKey: lastRefreshKey)
         } catch {
@@ -130,45 +398,227 @@ final class SnapshotStore: ObservableObject {
         }
     }
 
-    private func remoteHash(for url: URL) async throws -> String {
-        guard let hashURL = hashURL(for: url) else {
-            throw SnapshotError.invalidHashURL
+    private func selectRemoteSnapshot(configuredURL: URL) async throws -> iOSSnapshotSelection {
+        let sources = Self.sourceCandidates(for: configuredURL)
+        let manifestResults = await withTaskGroup(of: iOSManifestCandidate?.self) { group in
+            for source in sources {
+                let token = await MainActor.run { self.remoteTokenString }
+                group.addTask {
+                    for manifestURL in Self.manifestURLs(for: source) {
+                        guard let text = await Self.authenticatedManifestText(manifestURL, token: token),
+                              let manifest = Self.parseManifest(text),
+                              manifest.normalizedDataSHA256 != nil
+                        else { continue }
+                        return iOSManifestCandidate(
+                            manifest: manifest,
+                            manifestURL: manifestURL,
+                            sourceURL: source
+                        )
+                    }
+                    return nil
+                }
+            }
+            var candidates: [iOSManifestCandidate] = []
+            for await candidate in group {
+                if let candidate { candidates.append(candidate) }
+            }
+            return candidates
         }
-        let (data, _) = try await URLSession.shared.data(for: request(for: hashURL))
-        guard let hash = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: " ")
-            .first
-            .map(String.init),
-            hash.count == 64,
-            hash.allSatisfy(\.isHexDigit)
-        else {
-            throw SnapshotError.invalidHash
+        // GitHub and the configured endpoint are publish authorities. A mirror
+        // may accelerate transfers, but it must not win selection merely by
+        // claiming a higher revision; only fall back to mirrors when neither
+        // authority produced a manifest.
+        let authorities = manifestResults.filter { candidate in
+            Self.isPublishAuthority(candidate, configuredURL: configuredURL)
         }
-        return hash.lowercased()
+        // A mirror manifest is not a signature. If no authority produced a
+        // manifest, fall through to an authoritative checksum sidecar instead
+        // of trusting a mirror's self-declared revision and hash.
+        let manifests = authorities.sorted(by: Self.compareManifests)
+        if let selected = manifests.last {
+            guard !Self.rejectOlder(
+                revision: selected.manifest.revision,
+                generatedAt: selected.manifest.generatedAt,
+                currentRevision: snapshot.revision,
+                currentGeneratedAt: snapshot.generatedAt
+            ) else {
+                return .upToDate(selected.manifestURL)
+            }
+            let expectedHash = selected.manifest.normalizedDataSHA256!
+            if let existing = try? Data(contentsOf: downloadedJSONURL),
+               verify(existing, expectedHash: expectedHash),
+               let decoded = try? decoder.decode(Snapshot.self, from: existing),
+               decoded.revision == selected.manifest.revision {
+                return .upToDate(selected.manifestURL)
+            }
+            return .download(
+                manifest: selected.manifest,
+                manifestURL: selected.manifestURL,
+                dataURL: Self.resolveRelativeDataURL(selected.manifest.dataUrl, manifestURL: selected.manifestURL)
+            )
+        }
+
+        let legacyResults = await withTaskGroup(of: (URL, URL, String)?.self) { group in
+            for source in sources {
+                let token = await MainActor.run { self.remoteTokenString }
+                group.addTask {
+                    guard let hashURL = Self.hashURL(for: source),
+                          let text = await Self.authenticatedManifestText(hashURL, token: token),
+                          let hash = Self.legacyHash(from: text)
+                    else { return nil }
+                    return (source, hashURL, hash)
+                }
+            }
+            var candidates: [(URL, URL, String)] = []
+            for await candidate in group {
+                if let candidate { candidates.append(candidate) }
+            }
+            return candidates
+        }
+        let authoritativeLegacy = legacyResults.filter { candidate in
+            let source = candidate.0
+            let host = source.host?.lowercased() ?? ""
+            return host == "raw.githubusercontent.com"
+                || host == "api.github.com"
+                || source == configuredURL
+        }
+        if let selected = authoritativeLegacy.first {
+            return .legacy(dataURL: selected.0, hashURL: selected.1, expectedHash: selected.2)
+        }
+        throw SnapshotError.invalidHash
     }
 
-    private func hashURL(for url: URL) -> URL? {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+    private func downloadSnapshotData(
+        manifest: iOSSnapshotManifest,
+        manifestURL: URL,
+        preferredDataURL: URL?,
+        configuredURL: URL,
+        expectedHash: String
+    ) async throws -> Data {
+        let sources = Self.sourceCandidates(for: configuredURL)
+        var endpoints: [URL] = preferredDataURL.map { [$0] } ?? sources
+        if let preferredDataURL,
+           let source = sources.first(where: { candidate in
+               guard let candidateManifest = Self.manifestURL(for: candidate) else { return false }
+               return candidateManifest.host == manifestURL.host
+                   && candidateManifest.path == manifestURL.path
+           }) {
+            endpoints.append(source)
+        }
+        endpoints.append(contentsOf: sources)
+        let unique = endpoints.reduce(into: [URL]()) { result, url in
+            if !result.contains(url) { result.append(url) }
+        }
+        for endpoint in unique {
+            do {
+                let data = try await fetchData(endpoint, source: endpoint)
+                if verify(data, expectedHash: expectedHash) { return data }
+            } catch {
+                continue
+            }
+        }
+        throw SnapshotError.invalidHash
+    }
+
+    private func applyRemoteSnapshot(
+        _ data: Data,
+        expectedHash: String,
+        expectedRevision: Int64? = nil
+    ) throws {
+        guard verify(data, expectedHash: expectedHash) else {
+            throw SnapshotError.invalidHash
+        }
+        guard let decoded = try? decoder.decode(Snapshot.self, from: data) else {
+            throw SnapshotError.invalidSnapshot
+        }
+        if let expectedRevision {
+            guard decoded.revision == expectedRevision else {
+                throw SnapshotError.invalidSnapshot
+            }
+        }
+        guard decoded.schemaVersion >= 1, !decoded.boards.isEmpty,
+              !Self.rejectOlder(
+                revision: decoded.revision,
+                generatedAt: decoded.generatedAt,
+                currentRevision: snapshot.revision,
+                currentGeneratedAt: snapshot.generatedAt
+              ) else {
+            throw SnapshotError.olderSnapshot
+        }
+        try fileManager.createDirectory(at: documentsDirectory, withIntermediateDirectories: true)
+        try data.write(to: downloadedJSONURL, options: .atomic)
+        try (expectedHash + "  leaderboards.json\n").write(
+            to: downloadedHashURL,
+            atomically: true,
+            encoding: .ascii
+        )
+        snapshot = decoded
+    }
+
+    /// Probe manifests and checksums with the same authenticated request path
+    /// used for the payload. Private GitHub repositories otherwise fail before
+    /// the download stage even when a valid token is configured.
+    nonisolated private static func authenticatedManifestText(
+        _ url: URL,
+        token: String
+    ) async -> String? {
+        guard let data = await fetchData(url, token: token) else { return nil }
+        return String(data: decodeGithubContentsData(data, url: url), encoding: .utf8)
+    }
+
+    private func fetchData(_ url: URL, source: URL) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request(for: url, source: source))
+        guard let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
+            throw SnapshotError.httpFailure
+        }
+        return Self.decodeGithubContentsData(data, url: url)
+    }
+
+    nonisolated private static func fetchData(_ url: URL, token: String = "") async -> Data? {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+        request.setValue("AI-Rankboard-iOS", forHTTPHeaderField: "User-Agent")
+        let host = url.host?.lowercased() ?? ""
+        let githubHosts = ["api.github.com", "raw.githubusercontent.com", "github.com"]
+        if !token.isEmpty, githubHosts.contains(host) {
+            request.setValue("token \(token)", forHTTPHeaderField: "Authorization")
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let response = response as? HTTPURLResponse,
+              200..<300 ~= response.statusCode else {
             return nil
         }
-        components.path += ".sha256"
-        return components.url
+        return decodeGithubContentsData(data, url: url)
+    }
+
+    /// GitHub Contents API returns a JSON envelope unless raw media type is
+    /// honoured by every proxy on the path. Decode that shape before parsing
+    /// a manifest, checksum, or snapshot body.
+    nonisolated private static func decodeGithubContentsData(_ data: Data, url: URL) -> Data {
+        guard url.host?.lowercased() == "api.github.com",
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["encoding"] as? String == "base64",
+              let content = object["content"] as? String,
+              let decoded = Data(base64Encoded: content.replacingOccurrences(of: "\n", with: "")) else {
+            return data
+        }
+        return decoded
     }
 
     private func verify(_ data: Data, expectedHash: String) -> Bool {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == expectedHash.lowercased()
     }
 
-    private func request(for url: URL) -> URLRequest {
+    private func request(for url: URL, source: URL? = nil) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
         request.setValue("AI-Rankboard-iOS", forHTTPHeaderField: "User-Agent")
 
         let token = remoteTokenString
+        let authorizedHost = source?.host?.lowercased() ?? url.host?.lowercased() ?? ""
         let host = url.host?.lowercased() ?? ""
         let githubHosts = ["api.github.com", "raw.githubusercontent.com", "github.com"]
-        if !token.isEmpty, githubHosts.contains(host) {
+        if !token.isEmpty, githubHosts.contains(host), githubHosts.contains(authorizedHost) {
             request.setValue("token \(token)", forHTTPHeaderField: "Authorization")
         }
         return request
@@ -182,6 +632,10 @@ final class SnapshotStore: ObservableObject {
         documentsDirectory.appendingPathComponent("leaderboards.json")
     }
 
+    private var downloadedHashURL: URL {
+        documentsDirectory.appendingPathComponent("leaderboards.json.sha256")
+    }
+
     private func refreshIfStale() async {
         let last = UserDefaults.standard.object(forKey: lastRefreshKey) as? Date
         if let last, Date().timeIntervalSince(last) < 60 * 60 {
@@ -193,6 +647,9 @@ final class SnapshotStore: ObservableObject {
     private enum SnapshotError: LocalizedError {
         case invalidHashURL
         case invalidHash
+        case invalidSnapshot
+        case olderSnapshot
+        case httpFailure
 
         var errorDescription: String? {
             switch self {
@@ -200,6 +657,12 @@ final class SnapshotStore: ObservableObject {
                 return "快照地址无法生成校验地址"
             case .invalidHash:
                 return "快照校验文件无效"
+            case .invalidSnapshot:
+                return "快照内容格式不支持"
+            case .olderSnapshot:
+                return "远端版本较旧，已保留本地快照"
+            case .httpFailure:
+                return "远端服务器返回错误"
             }
         }
     }

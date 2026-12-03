@@ -214,14 +214,13 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("设置") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "SETTINGS / 设置",
+                title = "应用与数据",
+                subtitle = "外观、榜单界面、同步通道和更新提醒。",
+                onBack = onBack,
             )
         },
     ) { padding ->
@@ -508,7 +507,7 @@ private fun SettingsGroup(
     content: @Composable () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -519,7 +518,7 @@ private fun SettingsGroup(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Icon(

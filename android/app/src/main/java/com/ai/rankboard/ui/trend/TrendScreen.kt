@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,18 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material.icons.filled.Refresh
@@ -37,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,15 +51,125 @@ import com.ai.rankboard.data.NewsArticleDto
 import com.ai.rankboard.data.PriceDistributionRow
 import com.ai.rankboard.data.UsageEntryDto
 import com.ai.rankboard.ui.common.AppCard
+import com.ai.rankboard.ui.common.HeaderIconAction
+import com.ai.rankboard.ui.common.MobileEyebrow
+import com.ai.rankboard.ui.common.MobilePageHeader
+import com.ai.rankboard.ui.common.RankboardSegmentedTab
 import com.ai.rankboard.ui.common.VendorIcon
 import com.ai.rankboard.ui.compare.parseModelStrength
 import com.ai.rankboard.ui.home.usageRankingItems
+
+private enum class TrendSection(val label: String) {
+    USAGE("使用"),
+    INSIGHTS("资讯"),
+    PRICING("价格"),
+    HISTORY("历史"),
+}
+
+@Composable
+private fun TrendHero(state: TrendUiState) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFF103F3A),
+        contentColor = Color.White,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MobileEyebrow("SIGNAL DESK", color = Color(0xFFFFD27A))
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "采集 ${state.generatedAt.orEmpty().take(10).ifBlank { "待同步" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.6f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                trendHeroMetric("${state.usageEntries.size}", "用量条目")
+                trendHeroMetric("${state.news?.articles?.size ?: 0}", "资讯")
+                trendHeroMetric("${state.boardChanges.size}", "有历史")
+            }
+            Text(
+                "网关用量 ≠ 模型能力；资讯与价格迁移按来源分别呈现。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.66f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun trendHeroMetric(value: String, label: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Black,
+            color = Color.White,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.58f),
+        )
+    }
+}
+
+@Composable
+private fun TrendSectionTabs(
+    selected: TrendSection,
+    onSelect: (TrendSection) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TrendSection.entries.forEach { item ->
+            val active = selected == item
+            RankboardSegmentedTab(
+                selected = active,
+                onClick = { onSelect(item) },
+                modifier = Modifier.weight(1f),
+                minHeight = 48.dp,
+            ) {
+                Text(
+                    item.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrendEmpty(message: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(vertical = 28.dp),
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrendScreen(
     onOpenModel: (String) -> Unit,
     onBack: () -> Unit,
+    isRoot: Boolean = false,
     vm: TrendViewModel = viewModel(
         factory = TrendViewModel.factory(
             LocalContext.current.applicationContext as RankboardApp,
@@ -70,25 +178,26 @@ fun TrendScreen(
 ) {
     val state by vm.state.collectAsState()
     var selectedArticle by remember { mutableStateOf<NewsArticleDto?>(null) }
-    var historyOpen by remember { mutableStateOf(false) }
     var archiveOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var section by rememberSaveable { mutableStateOf(TrendSection.USAGE) }
     selectedArticle?.let { ArticleReaderSheet(it, onDismiss = { selectedArticle = null }) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("趋势") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = vm::refresh, enabled = !state.refreshing) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新趋势")
-                    }
+            MobilePageHeader(
+                eyebrow = "SIGNALS / 趋势",
+                title = "热度、资讯与价格迁移",
+                subtitle = "Usage 只代表 OpenRouter 网关调用量，不等同于模型能力。",
+                onBack = if (isRoot) null else onBack,
+                trailing = {
+                    HeaderIconAction(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "刷新趋势",
+                        onClick = vm::refresh,
+                        enabled = !state.refreshing,
+                    )
                 },
             )
         },
@@ -107,161 +216,193 @@ fun TrendScreen(
             else -> {
                 val usage = state.usage
                 PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = vm::refresh) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    item(key = "usage-search") {
-                        com.ai.rankboard.ui.common.SearchField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = "搜索用量榜模型或作者",
-                        )
-                    }
-                    if (state.refreshMessage.isNotBlank()) {
-                        item(key = "refresh-message") { Text(state.refreshMessage, style = MaterialTheme.typography.labelSmall) }
-                    }
-                    usageRankingItems(
-                        board = state.usageBoard,
-                        entries = state.usageEntries.filter { com.ai.rankboard.data.matchesModelQuery(query, it.displayName, it.vendor, it.slug) },
-                        generatedAt = state.generatedAt,
-                        onOpenModel = onOpenModel,
-                    )
-                    if (usage != null) {
-                        item(key = "usage-archive-toggle") {
-                            TextButton(onClick = { archiveOpen = !archiveOpen }) {
-                                Text("ModelSage 周度用量归档 · ${usage.weekLabel}")
-                            }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        item(key = "trend-hero") {
+                            TrendHero(state)
                         }
-                    }
-                    if (usage != null && archiveOpen) {
-                    item(key = "header") {
-                        AppCard(Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.TrendingUp,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        "网关真实用量榜 · ${usage.weekLabel}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
-                                }
+                        item(key = "trend-tabs") {
+                            TrendSectionTabs(
+                                selected = section,
+                                onSelect = { section = it },
+                            )
+                        }
+                        if (state.refreshMessage.isNotBlank()) {
+                            item(key = "refresh-message") {
                                 Text(
-                                    "本周共消耗 ${usage.totalTokens} token · 平台总量环比 ${usage.platformWow}",
+                                    state.refreshMessage,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text(
-                                    "仅统计 OpenRouter 聚合网关，不代表全球调用量；数据来源 ModelSage。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            }
+                        }
+                        when (section) {
+                            TrendSection.USAGE -> {
+                                item(key = "usage-search") {
+                                    com.ai.rankboard.ui.common.SearchField(
+                                        value = query,
+                                        onValueChange = { query = it },
+                                        placeholder = "搜索用量榜模型或作者",
+                                    )
+                                }
+                                usageRankingItems(
+                                    board = state.usageBoard,
+                                    entries = state.usageEntries.filter {
+                                        com.ai.rankboard.data.matchesModelQuery(
+                                            query,
+                                            it.displayName,
+                                            it.vendor,
+                                            it.slug,
+                                        )
+                                    },
+                                    generatedAt = state.generatedAt,
+                                    onOpenModel = onOpenModel,
                                 )
-                                Text("采集时间：${usage.generatedAt}", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    val maxShare = usage.entries.maxOfOrNull { it.share } ?: 1.0
-                    items(usage.entries.size, key = { usage.entries[it].position }) { index ->
-                        UsageRow(
-                            entry = usage.entries[index],
-                            maxShare = maxShare,
-                            onClick = {
-                                vm.slugFor(usage.entries[index].name)?.let(onOpenModel)
-                            },
-                        )
-                    }
-                    }
-                    val articles = state.news?.articles.orEmpty()
-                    if (articles.isNotEmpty()) {
-                        item(key = "news-title") {
-                            Text(
-                                "行业资讯 · Artificial Analysis",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 10.dp),
-                            )
-                        }
-                        items(articles.size, key = { "news-$it" }) { index ->
-                            NewsRow(
-                                article = articles[index],
-                                onClick = { selectedArticle = articles[index] },
-                            )
-                        }
-                        item(key = "news-note") {
-                            Column {
-                            Text(
-                                "英文原文来自 Artificial Analysis，点击在应用内阅读。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                            Text("资讯采集：${state.news?.generatedAt ?: "未提供"}", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    if (state.distribution.isNotEmpty()) {
-                        item(key = "dist-title") {
-                            Text(
-                                "价格分布 · 快照 ${state.snapshotDate}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 10.dp),
-                            )
-                        }
-                        val maxCount = state.distribution.maxOf { it.count }
-                        items(state.distribution.size, key = { "dist-$it" }) { index ->
-                            DistributionRow(
-                                row = state.distribution[index],
-                                maxCount = maxCount,
-                            )
-                        }
-                        item(key = "dist-note") {
-                            Text(
-                                "按混合价（3×输入 + 输出）口径统计，基于综合榜 ${state.distributionTotal} 个模型。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
-                    }
-                    if (state.boardChanges.isNotEmpty()) {
-                        item(key = "history-toggle") {
-                            androidx.compose.material3.TextButton(onClick = { historyOpen = !historyOpen }) {
-                                Text(if (historyOpen) "收起榜单历史观测" else "榜单历史观测（${state.boardChanges.size} 个榜单）")
-                            }
-                        }
-                        if (historyOpen) {
-                    state.boardChanges.forEach { (name, lines) ->
-                        item(key = "history-$name") {
-                            AppCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(name, style = MaterialTheme.typography.titleSmall)
-                                    lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                if (usage != null) {
+                                    item(key = "usage-archive-toggle") {
+                                        TextButton(onClick = { archiveOpen = !archiveOpen }) {
+                                            Text("ModelSage 周度用量归档 · ${usage.weekLabel}")
+                                        }
+                                    }
+                                    if (archiveOpen) {
+                                        item(key = "usage-archive") {
+                                            AppCard(Modifier.fillMaxWidth()) {
+                                                Column(
+                                                    modifier = Modifier.padding(14.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    MobileEyebrow("网关用量归档")
+                                                    Text(
+                                                        "本周共消耗 ${usage.totalTokens} token · 平台总量环比 ${usage.platformWow}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                    Text(
+                                                        "仅统计 OpenRouter 聚合网关；数据来源 ModelSage。",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    Text(
+                                                        "采集时间：${usage.generatedAt}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        val maxShare = usage.entries.maxOfOrNull { it.share } ?: 1.0
+                                        items(
+                                            count = usage.entries.size,
+                                            key = { "archive-${usage.entries[it].position}" },
+                                        ) { index ->
+                                            UsageRow(
+                                                entry = usage.entries[index],
+                                                maxShare = maxShare,
+                                                onClick = {
+                                                    vm.slugFor(usage.entries[index].name)?.let(onOpenModel)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                        }
-                    }
-                }
+                            TrendSection.INSIGHTS -> {
+                                val articles = state.news?.articles.orEmpty()
+                                item(key = "news-title") {
+                                    MobileEyebrow("行业资讯 / Artificial Analysis")
+                                }
+                                if (articles.isEmpty()) {
+                                    item(key = "news-empty") {
+                                        TrendEmpty("当前快照暂无行业资讯")
+                                    }
+                                } else {
+                                    items(articles.size, key = { "news-$it" }) { index ->
+                                        NewsRow(
+                                            article = articles[index],
+                                            onClick = { selectedArticle = articles[index] },
+                                        )
+                                    }
+                                    item(key = "news-note") {
+                                        Text(
+                                            "英文原文可在应用内阅读 · 采集：${state.news?.generatedAt ?: "未提供"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            TrendSection.PRICING -> {
+                                item(key = "dist-title") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        MobileEyebrow("价格分布")
+                                        Text(
+                                            "混合价口径 · 快照 ${state.snapshotDate}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (state.distribution.isEmpty()) {
+                                    item(key = "dist-empty") {
+                                        TrendEmpty("当前快照暂无价格分布")
+                                    }
+                                } else {
+                                    val maxCount = state.distribution.maxOf { it.count }
+                                    items(state.distribution.size, key = { "dist-$it" }) { index ->
+                                        DistributionRow(
+                                            row = state.distribution[index],
+                                            maxCount = maxCount,
+                                        )
+                                    }
+                                    item(key = "dist-note") {
+                                        Text(
+                                            "按混合价（3×输入 + 输出）统计，基于综合榜 ${state.distributionTotal} 个模型。",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            TrendSection.HISTORY -> {
+                                item(key = "history-title") {
+                                    MobileEyebrow("榜单历史观测")
+                                }
+                                if (state.boardChanges.isEmpty()) {
+                                    item(key = "history-empty") {
+                                        TrendEmpty("还没有可比较的同口径历史记录")
+                                    }
+                                } else {
+                                    state.boardChanges.forEach { (name, lines) ->
+                                        item(key = "history-$name") {
+                                            AppCard(Modifier.fillMaxWidth()) {
+                                                Column(
+                                                    modifier = Modifier.padding(14.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Text(
+                                                        name,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    lines.forEach {
+                                                        Text(it, style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                 }
             }
         }
     }
+}
+}
 }
 
 @Composable

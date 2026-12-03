@@ -2,9 +2,17 @@ name: Snapshot
 
 on:
   schedule:
-    # Hourly target; avoid the busy top of the hour. Actions may still be delayed.
-    - cron: '17 * * * *'
+    # 30-minute target; Actions may still be delayed by GitHub scheduling.
+    - cron: '17,47 * * * *'
+  repository_dispatch:
+    types: [refresh-snapshot]
   workflow_dispatch:
+    inputs:
+      skip_release_dates:
+        description: "Skip release-date maintenance for this manual run"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -27,22 +35,57 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install -r backend/requirements.txt
-      - name: Refresh sources and export snapshot
+      - name: Refresh sources and publish snapshot
         working-directory: backend
-        run: python -m app.publish ../leaderboards.json
-      - name: Commit snapshot to the main repository
         run: |
-          cp leaderboards.json web/leaderboards.json
-          cp leaderboards.json.sha256 web/leaderboards.json.sha256
-          cp leaderboards.json android/app/src/main/assets/leaderboards.json
-          cp leaderboards.json.sha256 android/app/src/main/assets/leaderboards.json.sha256
-          cp leaderboards.json ios/Source/Resources/leaderboards.json
-          cp leaderboards.json.sha256 ios/Source/Resources/leaderboards.json.sha256
+          args=()
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.skip_release_dates }}" = "true" ]; then
+            args+=(--skip-release-dates)
+          fi
+          python -m app.publish ../leaderboards.json "${args[@]}"
+      - name: Sync snapshot artifacts
+        id: commit
+        run: |
+          for artifact in \
+            leaderboards.json \
+            leaderboards.json.sha256 \
+            leaderboards.status.json \
+            leaderboards.status.json.sha256 \
+            leaderboards.manifest.json \
+            leaderboards.manifest.json.sha256; do
+            [ -f "$artifact" ] || {
+              echo "missing published artifact: $artifact"
+              exit 1
+            }
+          done
+
+          targets=("web" "android/app/src/main/assets" "ios/Source/Resources")
+          artifacts=(
+            "leaderboards.json"
+            "leaderboards.json.sha256"
+            "leaderboards.manifest.json"
+            "leaderboards.manifest.json.sha256"
+            "leaderboards.status.json"
+            "leaderboards.status.json.sha256"
+          )
+          for target in "${targets[@]}"; do
+            for artifact in "${artifacts[@]}"; do
+              if [ -f "$artifact" ]; then
+                cp "$artifact" "$target/$artifact"
+              fi
+            done
+          done
           git config user.name "snapshot-bot"
           git config user.email "ai-rankboard@local"
-          SNAPSHOT_FILES="leaderboards.json leaderboards.json.sha256 web/leaderboards.json web/leaderboards.json.sha256 android/app/src/main/assets/leaderboards.json android/app/src/main/assets/leaderboards.json.sha256 ios/Source/Resources/leaderboards.json ios/Source/Resources/leaderboards.json.sha256"
-          if [ -n "$(git status --porcelain -- $SNAPSHOT_FILES)" ]; then
-            git add $SNAPSHOT_FILES
+          snapshot_files=()
+          for artifact in "${artifacts[@]}"; do
+            [ -f "$artifact" ] && snapshot_files+=("$artifact")
+            for target in "${targets[@]}"; do
+              [ -f "$target/$artifact" ] && snapshot_files+=("$target/$artifact")
+            done
+          done
+          if [ -n "$(git status --porcelain -- "${snapshot_files[@]}")" ]; then
+            git add -- "${snapshot_files[@]}"
             git commit -m "chore: refresh leaderboard snapshot"
             for attempt in 1 2 3; do
               git fetch origin main
@@ -56,6 +99,8 @@ jobs:
               fi
               sleep 3
             done
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "snapshot unchanged"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           fi

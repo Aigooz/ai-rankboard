@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.rankboard.RankboardApp
@@ -56,6 +59,8 @@ import com.ai.rankboard.data.ModelDetailDto
 import com.ai.rankboard.data.ModelDetailResponse
 import com.ai.rankboard.data.ScoreDto
 import com.ai.rankboard.ui.common.AppCard
+import com.ai.rankboard.ui.common.InlineIconAction
+import com.ai.rankboard.ui.common.RankboardSegmentedTab
 import com.ai.rankboard.ui.common.SearchField
 import com.ai.rankboard.ui.common.SectionHeader
 import com.ai.rankboard.ui.common.VendorIcon
@@ -81,10 +86,20 @@ fun CompareScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            CompareTopBar(
-                selectedCount = state.selectedSlugs.size,
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "COMPARE / 对比",
+                title = "模型对比",
+                subtitle = "${state.selectedSlugs.size}/${CompareViewModel.MAX_MODELS} 已选 · 同一榜单内比能力与价格",
                 onBack = onBack,
-                onOpenPicker = { vm.setPickerOpen(true) },
+                trailing = {
+                    com.ai.rankboard.ui.common.HeaderIconAction(
+                        icon = Icons.Filled.Add,
+                        contentDescription = "选择对比模型",
+                        onClick = { vm.setPickerOpen(true) },
+                        tint = MaterialTheme.colorScheme.primary,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    )
+                },
             )
         },
     ) { padding ->
@@ -98,6 +113,7 @@ fun CompareScreen(
                 options = dimensions,
                 selected = state.selectedDimension,
                 label = { dimensionLabel(it) },
+                segmentWidth = 96.dp,
                 onSelect = vm::selectDimension,
             )
             SelectorStrip(
@@ -105,6 +121,7 @@ fun CompareScreen(
                 options = visibleBoards.map { it.slug },
                 selected = state.selectedBoardSlug,
                 label = { slug -> visibleBoards.firstOrNull { it.slug == slug }?.name.orEmpty() },
+                columns = 2,
                 onSelect = vm::selectBoard,
             )
             com.ai.rankboard.ui.common.CrossBoardNotice()
@@ -212,33 +229,70 @@ private fun SelectorStrip(
     options: List<String>,
     selected: String,
     label: (String) -> String,
+    columns: Int? = null,
+    segmentWidth: Dp = 96.dp,
     onSelect: (String) -> Unit,
 ) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(vertical = 3.dp),
-    ) {
-        items(options, key = { it }) { option ->
-            val isSelected = option == selected
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
-                },
-                modifier = Modifier.clickable { onSelect(option) },
-            ) {
-                Text(
-                    text = if (option == "all") "$title · 全部" else label(option).ifBlank { option },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                )
+    if (columns == null) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(vertical = 3.dp),
+        ) {
+            items(options, key = { it }) { option ->
+                val isSelected = option == selected
+                RankboardSegmentedTab(
+                    selected = isSelected,
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.width(segmentWidth),
+                    minHeight = 48.dp,
+                ) {
+                    Text(
+                        text = if (option == "all") "$title · 全部" else label(option).ifBlank { option },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.chunked(columns.coerceAtLeast(1)).forEach { rowOptions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    rowOptions.forEach { option ->
+                        val isSelected = option == selected
+                        RankboardSegmentedTab(
+                            selected = isSelected,
+                            onClick = { onSelect(option) },
+                            modifier = Modifier.weight(1f),
+                            minHeight = 48.dp,
+                        ) {
+                            Text(
+                                text = label(option).ifBlank { option },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                minLines = if (columns == 2) 2 else 1,
+                                maxLines = if (columns == 2) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+                    repeat(columns - rowOptions.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
@@ -260,11 +314,14 @@ private fun SelectionBar(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(start = 7.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(start = 10.dp),
                 ) {
                     VendorIcon(vendor = response.model.vendor, size = 18.dp)
                     Text(
@@ -275,17 +332,12 @@ private fun SelectionBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 112.dp),
                     )
-                    IconButton(
+                    InlineIconAction(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "移除 ${response.model.displayName}",
                         onClick = { onRemove(response.model.slug) },
-                        modifier = Modifier.size(24.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "移除 ${response.model.displayName}",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                 }
             }
         }
@@ -294,12 +346,16 @@ private fun SelectionBar(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(onClick = onAdd),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onAdd),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp),
                     ) {
                         Icon(
                             Icons.Filled.Add,
@@ -545,21 +601,23 @@ private fun ModelPickerSheet(
                     Text("完成")
                 }
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(PickerTab.entries.toList(), key = { it.name }) { item ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                PickerTab.entries.forEach { item ->
                     val selected = tab == item
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
-                        modifier = Modifier.clickable { onTabChange(item) },
+                    RankboardSegmentedTab(
+                        selected = selected,
+                        onClick = { onTabChange(item) },
+                        modifier = Modifier.weight(1f),
+                        minHeight = 48.dp,
                     ) {
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -686,12 +744,16 @@ private fun ModelPickerRow(
         },
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !disabled) { onToggle() },
+            .clickable(
+                enabled = !disabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onToggle,
+            ),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+            modifier = Modifier.padding(start = 9.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         ) {
             VendorIcon(vendor = model.vendor, size = 20.dp)
             Column(Modifier.weight(1f)) {
@@ -714,28 +776,28 @@ private fun ModelPickerRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(
+            InlineIconAction(
+                icon = if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                contentDescription = if (favorite) "取消收藏" else "收藏",
                 onClick = onToggleFavorite,
-                modifier = Modifier.size(28.dp),
+                tint = if (favorite) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Box(
+                modifier = Modifier.size(18.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                    contentDescription = if (favorite) "取消收藏" else "收藏",
-                    tint = if (favorite) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-            if (selected) {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = "已选",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (selected) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "已选",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

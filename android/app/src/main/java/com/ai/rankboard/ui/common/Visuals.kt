@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -21,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +48,10 @@ fun sourceVisual(sourceId: String): SourceVisual {
         id == "swebench" || id == "swe-bench" -> SourceVisual("SWE-bench", "SB", Color(0xFF2563EB))
         id == "artificialanalysis" || id == "artificial-analysis" ->
             SourceVisual("Artificial Analysis", "AA", Color(0xFF7C3AED))
+        id == "benchlm" || id == "benchlm.ai" ->
+            SourceVisual("BenchLM.ai", "BM", Color(0xFF2563EB))
+        id == "benchleader" || id == "benchleader.ai" ->
+            SourceVisual("BenchLeader", "BL", Color(0xFFBE185D))
         id == "vals" || id == "vals.ai" -> SourceVisual("Vals", "VS", Color(0xFF1B5E20))
         id == "arena" || id == "lmarena" -> SourceVisual("Arena", "AR", Color(0xFF111827))
         id == "openrouter" -> SourceVisual("OpenRouter", "OR", Color(0xFF0EA5E9))
@@ -88,12 +94,20 @@ fun SourceBadge(
         } else {
             null
         },
-        modifier = modifier.clickable(enabled = onClick != null) { onClick?.invoke() },
+        modifier = modifier
+            .heightIn(min = if (onClick != null) 48.dp else 0.dp)
+            .clickable(
+                enabled = onClick != null,
+                role = Role.Button,
+                onClick = { onClick?.invoke() },
+            ),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+            modifier = Modifier
+                .heightIn(min = if (onClick != null) 48.dp else 0.dp)
+                .padding(horizontal = 7.dp, vertical = 5.dp),
         ) {
             Box(
                 contentAlignment = Alignment.Center,

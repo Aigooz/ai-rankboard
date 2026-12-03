@@ -3,6 +3,7 @@ package com.ai.rankboard.ui.select
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,11 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
@@ -27,14 +26,11 @@ import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +54,9 @@ import com.ai.rankboard.data.ScenarioRecommendation
 import com.ai.rankboard.data.blendedPriceCny
 import com.ai.rankboard.data.isLikelyOpenSourceLicense
 import com.ai.rankboard.ui.common.AppCard
+import com.ai.rankboard.ui.common.MobileEyebrow
+import com.ai.rankboard.ui.common.MobilePageHeader
+import com.ai.rankboard.ui.common.RankboardSegmentedTab
 import com.ai.rankboard.ui.common.VendorIcon
 import java.util.Locale
 
@@ -80,6 +80,7 @@ internal val SCENARIO_BOARDS = listOf(
 fun SelectScreen(
     onOpenModel: (String) -> Unit,
     onBack: () -> Unit,
+    isRoot: Boolean = false,
     vm: SelectViewModel = viewModel(
         factory = SelectViewModel.factory(
             LocalContext.current.applicationContext as RankboardApp,
@@ -89,14 +90,13 @@ fun SelectScreen(
     val state by vm.state.collectAsState()
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("智能选型") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+            MobilePageHeader(
+                eyebrow = "SELECT / 选型",
+                title = "按任务挑模型",
+                subtitle = "先看场景，再比能力与成本；同分不跨榜相加。",
+                onBack = if (isRoot) null else onBack,
             )
         },
     ) { padding ->
@@ -133,9 +133,37 @@ fun SelectScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF103F3A),
+                            contentColor = Color.White,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    MobileEyebrow("DECISION DESK", color = Color(0xFFFFD27A))
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "先场景，后价格",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.58f),
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    selectionHeroMetric("${state.scenarios.size}", "个场景")
+                                    selectionHeroMetric("${state.valuePicks.size}", "个性价比")
+                                    selectionHeroMetric("${state.latest.size}", "个新模型")
+                                }
+                            }
+                        }
+                    }
                     if (state.snapshotDate.isNotBlank()) {
                         item {
                             Text(
@@ -146,15 +174,15 @@ fun SelectScreen(
                         }
                     }
                     item {
-                        ValuePicksCard(
-                            picks = state.valuePicks,
-                            isSourceBoard = state.valueIsSourceBoard,
+                        ScenarioCard(
+                            scenarios = state.scenarios,
                             onOpenModel = onOpenModel,
                         )
                     }
                     item {
-                        ScenarioCard(
-                            scenarios = state.scenarios,
+                        ValuePicksCard(
+                            picks = state.valuePicks,
+                            isSourceBoard = state.valueIsSourceBoard,
                             onOpenModel = onOpenModel,
                         )
                     }
@@ -195,6 +223,23 @@ fun SelectScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun selectionHeroMetric(value: String, label: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Black,
+            color = Color.White,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.62f),
+        )
     }
 }
 
@@ -280,23 +325,45 @@ private fun ScenarioCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(scenarios, key = { it.slug }) { scenario ->
-                    val board = SCENARIO_BOARDS.firstOrNull { it.slug == scenario.slug }
-                    FilterChip(
-                        selected = scenario.slug == selected.slug,
-                        onClick = { selectedSlug = scenario.slug },
-                        label = { Text(board?.label ?: scenario.slug, maxLines = 1) },
-                        leadingIcon = board?.let {
-                            {
-                                Icon(
-                                    it.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                scenarios.chunked(2).forEach { rowScenarios ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        rowScenarios.forEach { scenario ->
+                            val board = SCENARIO_BOARDS.firstOrNull { it.slug == scenario.slug }
+                            RankboardSegmentedTab(
+                                selected = scenario.slug == selected.slug,
+                                onClick = { selectedSlug = scenario.slug },
+                                modifier = Modifier.weight(1f),
+                                minHeight = 48.dp,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    board?.let {
+                                        Icon(
+                                            it.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Text(
+                                        board?.label ?: scenario.slug,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
-                        },
-                    )
+                        }
+                        if (rowScenarios.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
 

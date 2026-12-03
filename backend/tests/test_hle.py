@@ -52,7 +52,8 @@ class HleReferenceTests(unittest.TestCase):
                 )
                 self.assertNotIn('hle-official-2025-04', snapshot['entriesByBoard'])
                 self.assertNotIn('hle-official-2025-04', snapshot['historyByBoard'])
-                self.assertEqual(snapshot['models'], {})
+                self.assertIn('old-hle-only', snapshot['models'])
+                self.assertFalse(snapshot['models']['old-hle-only']['has_scores'])
                 self.assertEqual(snapshot['benchmarkReferences']['hle']['canary'], HLE_CANARY)
                 self.assertEqual(len(snapshot['sources']), 9)
                 # Older published snapshots must not resurrect removed HLE boards.

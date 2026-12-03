@@ -2,12 +2,13 @@ import json
 import re
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import app.db as db
 from app.boards import BOARD_BY_SLUG
-from app.snapshot import build_snapshot
+from app.snapshot import CST, build_snapshot, business_fingerprint, write_artifacts
 
 ASSET = Path(__file__).resolve().parents[2] / "android" / "app" / "src" / "main" / "assets" / "leaderboards.json"
 LIVEBENCH_SUFFIX = re.compile(r"\s*\[LiveBench 2\.0\]\s*$")
@@ -63,7 +64,11 @@ class SnapshotContractTests(unittest.TestCase):
         )
         self.assertIn("agent", snapshot["entriesByBoard"])
         self.assertEqual(snapshot["entriesByBoard"]["agent"], [])
-        self.assertEqual(snapshot["models"], {})
+        self.assertIn("gpt-x", snapshot["models"])
+        self.assertEqual(
+            snapshot["models"]["gpt-x"]["firstSeenAt"],
+            snapshot["models"]["gpt-x"]["first_seen_at"],
+        )
         self.assertIn("benchmarkMeta", snapshot)
         self.assertIn("livebench", snapshot["benchmarkMeta"])
         for board in snapshot["boards"]:
@@ -93,15 +98,18 @@ class SnapshotContractTests(unittest.TestCase):
         self.assertEqual(len(snapshot["entriesByBoard"][usage[0]["slug"]]), 10)
         upstream = usage[0]["evaluation"]["upstreamUpdatedAt"]
         self.assertRegex(upstream, r"^\d{4}-\d{2}-\d{2}$")
-        self.assertLessEqual(
-            abs(
-                (
-                    date.fromisoformat(upstream)
-                    - date.fromisoformat(snapshot["generatedAt"][:10])
-                ).days
-            ),
-            7,
-        )
+        age_days = (
+            date.fromisoformat(snapshot["generatedAt"][:10])
+            - date.fromisoformat(upstream)
+        ).days
+        self.assertGreaterEqual(age_days, 0)
+        # A stale upstream page is retained as the last known value, but must
+        # never be presented as fresh. The publication remains explicitly
+        # degraded until a newer complete page is available.
+        if age_days > 7:
+            self.assertEqual(usage[0]["health"]["latestAttemptStatus"], "error")
+            self.assertTrue(usage[0]["health"]["stale"])
+            self.assertEqual(snapshot["dataStatus"]["status"], "degraded")
         livebench_boards = [
             board for board in snapshot["boards"] if board.get("kind") == "livebench_v2"
         ]
@@ -174,6 +182,123 @@ class SnapshotContractTests(unittest.TestCase):
                 self.assertIn("upstream_updated_at", board_columns)
             finally:
                 db.DB_PATH, db.DATA_DIR = original
+
+    def test_artifacts_are_consistent_and_stable_when_business_data_is_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "leaderboards.candidate.json"
+            first = write_artifacts(output)
+            first_data = (Path(tmp) / "leaderboards.json").read_bytes()
+            first_manifest = json.loads(
+                (Path(tmp) / "leaderboards.manifest.json").read_text(encoding="utf-8")
+            )
+            first_status = json.loads(
+                (Path(tmp) / "leaderboards.status.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(first_manifest["revision"], 1)
+            self.assertEqual(first_manifest["dataSha256"], first["digest"])
+            self.assertEqual(
+                first_manifest["statusSha256"],
+                __import__("hashlib").sha256(
+                    (Path(tmp) / "leaderboards.status.json").read_bytes()
+                ).hexdigest(),
+            )
+            self.assertEqual(first_status["revision"], 1)
+            self.assertFalse((Path(tmp) / "leaderboards.candidate.json").exists())
+
+            second = write_artifacts(output)
+
+            self.assertEqual(
+                second["digest"],
+                __import__("hashlib").sha256(first_data).hexdigest(),
+            )
+            self.assertEqual(second["revision"], 1)
+            self.assertEqual(
+                (Path(tmp) / "leaderboards.json").read_bytes(),
+                first_data,
+            )
+
+    def test_artifacts_revision_increases_for_forced_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "leaderboards.json"
+            first = write_artifacts(output)
+            second = write_artifacts(output, force=True)
+            self.assertEqual(first["revision"], 1)
+            self.assertEqual(second["revision"], 2)
+            self.assertNotEqual(first["digest"], second["digest"])
+
+    def test_transport_and_health_times_do_not_change_business_fingerprint(self) -> None:
+        first = build_snapshot()
+        second = json.loads(json.dumps(first))
+        second["generatedAt"] = "2099-01-01T00:00:00+08:00"
+        second["boards"][0]["last_success_at"] = "2099-01-01T00:00:00+00:00"
+        second["boards"][0]["health"]["lastSuccessAt"] = "2099-01-01T00:00:00+00:00"
+        for rows in second["entriesByBoard"].values():
+            for row in rows:
+                row["fetched_at"] = "2099-01-01T00:00:00+00:00"
+        for model in second["models"].values():
+            model["updated_at"] = "2099-01-01T00:00:00+00:00"
+            model["updatedAt"] = "2099-01-01T00:00:00+00:00"
+        for observations in second["historyByBoard"].values():
+            for observation in observations:
+                observation["fetchedAt"] = "2099-01-01T00:00:00+00:00"
+        first["hardware"]["upcomingSignals"]["signals"] = [{
+            "id": "signal-1",
+            "freshness": "new",
+        }]
+        second["hardware"]["upcomingSignals"]["signals"] = [{
+            "id": "signal-1",
+            "freshness": "aging",
+        }]
+        self.assertEqual(
+            business_fingerprint(first),
+            business_fingerprint(second),
+        )
+
+    def test_same_business_core_reuses_old_bytes_and_republishes_new_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "leaderboards.json"
+            first = build_snapshot()
+            with patch("app.snapshot.build_snapshot", return_value=first):
+                write_artifacts(output)
+            original = (Path(tmp) / "leaderboards.json").read_bytes()
+            first_manifest = json.loads(
+                (Path(tmp) / "leaderboards.manifest.json").read_text(encoding="utf-8")
+            )
+
+            changed = json.loads(json.dumps(first))
+            changed["generatedAt"] = "2099-01-01T00:00:00+08:00"
+            changed["publishedAt"] = "2099-01-01T00:00:00+08:00"
+            changed["boards"][0]["health"] = {
+                **(changed["boards"][0].get("health") or {}),
+                "lastSuccessAt": "2099-01-01T00:00:00+00:00",
+            }
+            with patch("app.snapshot.build_snapshot", return_value=changed):
+                second = write_artifacts(output)
+
+            self.assertEqual(second["revision"], 1)
+            self.assertEqual(second["digest"], first_manifest["dataSha256"])
+            self.assertEqual((Path(tmp) / "leaderboards.json").read_bytes(), original)
+            self.assertEqual(
+                json.loads((Path(tmp) / "leaderboards.manifest.json").read_text(encoding="utf-8")),
+                first_manifest,
+            )
+
+            business_change = json.loads(json.dumps(first))
+            business_change["generatedAt"] = "2099-01-01T00:00:00+08:00"
+            business_change["benchmarkMeta"]["livebench"]["note"] = "changed"
+            with patch("app.snapshot.build_snapshot", return_value=business_change):
+                third = write_artifacts(output)
+            third_json = json.loads(
+                (Path(tmp) / "leaderboards.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(third["revision"], 2)
+            self.assertNotEqual(third["digest"], second["digest"])
+            published_at = datetime.fromisoformat(third["manifest"]["publishedAt"])
+            self.assertLessEqual(
+                abs((datetime.now(CST) - published_at).total_seconds()),
+                5,
+            )
+            self.assertEqual(third_json["publishedAt"], third["manifest"]["publishedAt"])
 
 
 if __name__ == "__main__":

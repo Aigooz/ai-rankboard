@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.rankboard.RankboardApp
 import com.ai.rankboard.data.RelayModelRank
+import com.ai.rankboard.ui.common.InlineIconAction
 import com.ai.rankboard.ui.common.scoreColor
 import com.ai.rankboard.ui.common.VendorIcon
 import java.util.Locale
@@ -58,6 +59,7 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RelayScreen(
+    onBack: () -> Unit = {},
     vm: RelayViewModel = viewModel(
         factory = RelayViewModel.factory(LocalContext.current.applicationContext as RankboardApp),
     ),
@@ -67,7 +69,12 @@ fun RelayScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("中转站排名") })
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "RELAY / 工具",
+                title = "中转站排名",
+                subtitle = "用公开模型广场的 ID 与快照模型做匹配，推断项会单独标记。",
+                onBack = onBack,
+            )
         },
     ) { padding ->
         LazyColumn(
@@ -114,19 +121,14 @@ fun RelayScreen(
                                                 )
                                             },
                                             leadingIcon = {
-                                                IconButton(
+                                                InlineIconAction(
+                                                    icon = Icons.Filled.Delete,
+                                                    contentDescription = "移除 ${relayEndpointLabel(url)}",
                                                     onClick = {
                                                         savedUrlsExpanded = false
                                                         vm.removeUrl(url)
                                                     },
-                                                    modifier = Modifier.size(30.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.Delete,
-                                                        contentDescription = "移除 ${relayEndpointLabel(url)}",
-                                                        modifier = Modifier.size(17.dp),
-                                                    )
-                                                }
+                                                )
                                             },
                                             onClick = {
                                                 savedUrlsExpanded = false

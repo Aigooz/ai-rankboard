@@ -399,7 +399,10 @@ class OpenRouterRankingsTests(unittest.TestCase):
     def test_fetch_uses_official_rankings_page_and_keeps_upstream_date(self):
         with patch(
             "app.scraper.fetch_html", new=AsyncMock(return_value=self.html)
-        ) as fetch:
+        ) as fetch, patch(
+            "app.scraper.datetime",
+        ) as scraper_datetime:
+            scraper_datetime.now.return_value.date.return_value = date(2026, 11, 19)
             result = __import__("asyncio").run(
                 fetch_board(BOARD_BY_SLUG["openrouter-weekly-usage"])
             )
@@ -493,9 +496,14 @@ class OpenRouterRankingsTests(unittest.TestCase):
                             "SELECT 1 FROM boards WHERE slug='helm-classic-accuracy'"
                         ).fetchone()
                     )
-                    self.assertIsNone(
+                    self.assertIsNotNone(
                         conn.execute(
                             "SELECT 1 FROM models WHERE slug='old-helm-model'"
+                        ).fetchone()
+                    )
+                    self.assertIsNone(
+                        conn.execute(
+                            "SELECT 1 FROM scores WHERE model_slug='old-helm-model'"
                         ).fetchone()
                     )
                 boot = build_snapshot()

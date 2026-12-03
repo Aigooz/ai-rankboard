@@ -75,3 +75,32 @@ for slug, name, dimension, category in [
                    "source_id": "livebench", "category": category, "url": "https://livebench.ai/"})
 
 BOARD_BY_SLUG = {b["slug"]: b for b in BOARDS}
+
+_SOURCE_BY_KIND = {
+    "livebench": "livebench",
+    "livebench_v2": "livebench",
+    "swe_bench": "swebench",
+    "aider_polyglot": "aider",
+    "evalplus": "evalplus",
+    "bfcl": "bfcl",
+    "terminal_bench": "terminal_bench",
+    "openrouter_usage": "openrouter",
+}
+_SOURCE_BY_SCORE_TYPE = {
+    "aa_index": "modelsage",
+    "arena_elo": "modelsage",
+}
+
+
+def source_id_for_board(board: dict) -> str:
+    """Resolve one board's upstream identity without relying on call order."""
+    source_id = board.get("source_id")
+    if source_id:
+        return str(source_id)
+    kind = board.get("kind")
+    if kind in _SOURCE_BY_KIND:
+        return _SOURCE_BY_KIND[kind]
+    score_type = board.get("score_type")
+    if score_type in _SOURCE_BY_SCORE_TYPE:
+        return _SOURCE_BY_SCORE_TYPE[score_type]
+    return str(score_type or "unknown")

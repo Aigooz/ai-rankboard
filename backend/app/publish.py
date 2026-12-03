@@ -5,6 +5,7 @@ every source fails so the previously published snapshot is kept.
 """
 
 import asyncio
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -12,8 +13,8 @@ from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 
 from .service import refresh_all
-from .snapshot import build_snapshot, write_snapshot
-from .boards import BOARD_BY_SLUG
+from .snapshot import build_snapshot, identity_audit, write_artifacts
+from .boards import BOARD_BY_SLUG, source_id_for_board
 from .db import get_conn, init_db
 from .store import (
     save_board_data, save_usage_trend, save_news_articles,
@@ -26,6 +27,8 @@ def restore_baseline(output: Path) -> None:
 
     A previous current score is a cache, not an invented historical observation.
     Existing local database boards are never overwritten by an older snapshot.
+    Callers may provide a non-canonical baseline path when restoring a legacy
+    or test snapshot; ``publish`` resolves its own canonical output explicitly.
     """
     init_db()
     if not output.is_file():
@@ -71,6 +74,7 @@ def restore_baseline(output: Path) -> None:
                     if entry.get("weekly_change") is not None
                 }
             },
+            source_id=source_id_for_board(BOARD_BY_SLUG[slug]),
         )
         with get_conn() as conn:
             conn.execute("DELETE FROM board_history WHERE board_slug=?", (slug,))
@@ -136,8 +140,8 @@ def restore_baseline(output: Path) -> None:
 SNAPSHOT_MAX_AGE_HOURS = 48
 
 
-def snapshot_health(output: Path) -> dict:
-    snapshot = build_snapshot()
+def snapshot_health(output: Path, snapshot: dict | None = None) -> dict:
+    snapshot = snapshot if snapshot is not None else build_snapshot()
     boards = snapshot["boards"]
     data_status = snapshot.get("dataStatus") or {}
     sources = [{**source, "ageHours": None} for source in data_status.get("sources", [])]
@@ -182,20 +186,35 @@ def snapshot_health(output: Path) -> dict:
     }
 
 
-def publish(output: Path) -> dict:
-    restore_baseline(output)
-    results = asyncio.run(refresh_all())
+def canonical_snapshot_path(output: Path) -> Path:
+    return Path(output).with_name("leaderboards.json")
+
+
+def publish(output: Path, *, include_release_dates: bool = True) -> dict:
+    path = canonical_snapshot_path(output)
+    restore_baseline(path)
+    results = asyncio.run(refresh_all(include_release_dates=include_release_dates))
     ok = [
         slug
         for slug, result in results.items()
         if slug in BOARD_BY_SLUG
         and isinstance(result, dict)
-        and result.get("status") == "ok"
+        and (
+            result.get("status") == "ok"
+            or (
+                result.get("status") == "cached"
+                and not result.get("live_attempt_made")
+            )
+        )
     ]
     if not ok:
         print("all sources failed; keeping previous snapshot")
         return {"published": False, "reason": "all_sources_failed", "results": results}
-    health = snapshot_health(output)
+    catalog = results.get("catalog") or {}
+    if catalog.get("status") != "ok":
+        print("model catalog failed; publishing score boards with the previous catalog")
+    snapshot = build_snapshot()
+    health = snapshot_health(path, snapshot)
     integrity_errors = {
         "boardsWithoutData": health["boardsWithoutData"],
         "sourcesWithoutData": health["sourcesWithoutData"],
@@ -212,28 +231,63 @@ def publish(output: Path) -> dict:
             "integrityErrors": integrity_errors,
             "results": results,
         }
-    digest = write_snapshot(output)
+    # Audit complete rows once; the slug-keyed snapshot map loses duplicates.
+    audit = identity_audit()
+    if not audit.get("ok", False):
+        print(
+            "model identity audit failed; keeping previous snapshot: "
+            + json.dumps(audit, ensure_ascii=False, sort_keys=True)
+        )
+        return {
+            "published": False,
+            "reason": "identity_conflict",
+            "identityAudit": audit,
+            "health": health,
+            "results": results,
+        }
+    artifacts = write_artifacts(path, snapshot=snapshot, audit=audit)
     failed = [
         slug
         for slug, result in results.items()
-        if isinstance(result, dict) and result.get("status") == "error"
+        if slug in BOARD_BY_SLUG
+        and isinstance(result, dict)
+        and result.get("status") == "error"
     ]
-    print(f"snapshot written: {output}")
+    print(f"snapshot written: {path}")
     print(f"ok boards: {len(ok)}; failed: {failed or 'none'}")
-    print(f"sha256: {digest}")
+    print(f"revision: {artifacts['revision']}")
+    print(f"sha256: {artifacts['digest']}")
     return {
         "published": True,
-        "digest": digest,
+        "digest": artifacts["digest"],
+        "revision": artifacts["revision"],
         "okBoards": len(ok),
         "failedBoards": failed,
+        "catalogStatus": catalog.get("status", "unknown"),
         "health": health,
         "results": results,
     }
 
 
 def main() -> None:
-    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("leaderboards.json")
-    result = publish(output)
+    parser = argparse.ArgumentParser(description="Refresh sources and publish the snapshot")
+    parser.add_argument("output", nargs="?", type=Path, default=Path("leaderboards.json"))
+    parser.add_argument(
+        "--include-release-dates",
+        action="store_true",
+        default=True,
+        help="run missing release-date maintenance (default; kept for compatibility)",
+    )
+    parser.add_argument(
+        "--skip-release-dates",
+        action="store_true",
+        help="skip missing release-date maintenance for a faster manual run",
+    )
+    args = parser.parse_args()
+    result = publish(
+        args.output,
+        include_release_dates=not args.skip_release_dates,
+    )
     if not result["published"]:
         sys.exit(1)
 

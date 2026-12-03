@@ -2,6 +2,8 @@ package com.ai.rankboard.data
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.ai.rankboard.BuildConfig
@@ -24,6 +26,11 @@ class LeaderboardRepository(
     fun news(): NewsDto? = local.news()
 
     fun benchmarkReference(id: String): BenchmarkReferenceDto? = local.benchmarkReference(id)
+
+    fun hardware(): HardwareSnapshotDto? = local.hardware()
+
+    fun hardwareFlow(): Flow<HardwareSnapshotDto?> =
+        snapshotStore?.snapshotFlow?.map { it.hardware } ?: flowOf(local.hardware())
 
     suspend fun vendorModels(model: ModelDetailDto): List<ModelDetailDto> =
         withContext(Dispatchers.Default) { local.vendorModels(model) }

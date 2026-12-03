@@ -276,7 +276,7 @@ class TrustTests(unittest.TestCase):
         baseline_time = "2026-01-01T00:00:00+00:00"
         for board in BOARDS:
             save_board_data(board, self.rows(), baseline_time)
-        path = db.DATA_DIR / "publish.json"
+        path = db.DATA_DIR / "leaderboards.json"
         original = json.dumps(build_snapshot())
         path.write_text(original, encoding="utf-8")
         db.DB_PATH = db.DATA_DIR / "publish-fresh.db"
@@ -289,7 +289,7 @@ class TrustTests(unittest.TestCase):
         self.assertEqual(result["reason"], "all_sources_failed")
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
-        async def partial():
+        async def partial(include_release_dates=False):
             mark_board_error(self.board, "sensitive error")
             save_board_data(BOARD_BY_SLUG["livebench-reasoning"], self.rows(3), datetime.now(timezone.utc).isoformat())
             return {
@@ -349,6 +349,91 @@ class TrustTests(unittest.TestCase):
         self.assertEqual(result["reason"], "all_sources_failed")
         self.assertEqual(path.read_text(encoding="utf-8"), previous)
 
+    def test_publish_refreshes_release_dates_by_default(self):
+        from app.publish import publish
+
+        path = db.DATA_DIR / "release-maintenance-default.json"
+        snapshot = {"boards": [], "dataStatus": {}}
+        with (
+            patch("app.publish.restore_baseline"),
+            patch("app.publish.build_snapshot", return_value=snapshot),
+            patch("app.publish.snapshot_health", return_value={
+                "boardsWithoutData": [],
+                "sourcesWithoutData": [],
+            }),
+            patch("app.publish.identity_audit", return_value={"ok": True}),
+            patch("app.publish.write_artifacts", return_value={
+                "digest": "0" * 64,
+                "revision": 1,
+            }),
+            patch("app.publish.refresh_all", new=AsyncMock(return_value={
+                "overall": {"status": "ok", "models": 1},
+            })) as refresh,
+        ):
+            publish(path)
+        refresh.assert_awaited_once_with(include_release_dates=True)
+
+        with (
+            patch("app.publish.restore_baseline"),
+            patch("app.publish.build_snapshot", return_value=snapshot),
+            patch("app.publish.snapshot_health", return_value={
+                "boardsWithoutData": [],
+                "sourcesWithoutData": [],
+            }),
+            patch("app.publish.identity_audit", return_value={"ok": True}),
+            patch("app.publish.write_artifacts", return_value={
+                "digest": "1" * 64,
+                "revision": 2,
+            }),
+            patch("app.publish.refresh_all", new=AsyncMock(return_value={
+                "overall": {"status": "ok", "models": 1},
+            })) as refresh,
+        ):
+            publish(path, include_release_dates=False)
+        refresh.assert_awaited_once_with(include_release_dates=False)
+
+    def test_publish_builds_snapshot_once_and_reuses_it(self):
+        from app.publish import publish
+
+        path = db.DATA_DIR / "leaderboards.json"
+        snapshot = {"boards": [], "dataStatus": {}}
+        with (
+            patch("app.publish.restore_baseline"),
+            patch("app.publish.build_snapshot", return_value=snapshot) as build,
+            patch("app.publish.snapshot_health", return_value={
+                "boardsWithoutData": [],
+                "sourcesWithoutData": [],
+            }) as health,
+            patch("app.publish.identity_audit", return_value={"ok": True}) as audit,
+            patch("app.publish.write_artifacts", return_value={
+                "digest": "0" * 64,
+                "revision": 1,
+            }) as write,
+            patch("app.publish.refresh_all", new=AsyncMock(return_value={
+                "overall": {"status": "ok", "models": 1},
+            })),
+        ):
+            result = publish(path)
+
+        build.assert_called_once_with()
+        health.assert_called_once_with(path, snapshot)
+        audit.assert_called_once_with()
+        write.assert_called_once_with(path, snapshot=snapshot, audit=audit.return_value)
+        self.assertTrue(result["published"])
+
+    def test_publish_cli_exits_nonzero_when_refresh_fails(self):
+        from unittest.mock import MagicMock
+        from app import publish as publish_module
+
+        with (
+            patch.object(publish_module, "publish", return_value={"published": False}) as publish,
+            patch.object(publish_module.sys, "argv", ["publish", "unused.json"]),
+        ):
+            with self.assertRaises(SystemExit) as captured:
+                publish_module.main()
+        self.assertEqual(captured.exception.code, 1)
+        publish.assert_called_once()
+
     def test_release_metadata_uses_successful_version_not_registry(self):
         save_board_data({**self.board, "release": "older-evaluation"}, self.rows(), "2026-01-01T00:00:00+00:00")
         mark_board_error(self.board, "failure")
@@ -372,6 +457,24 @@ class TrustTests(unittest.TestCase):
         self.assertEqual(exported["evaluation"]["versionSource"], "upstream")
         self.assertEqual(exported["evaluation"]["upstreamUpdatedAt"], "2026-11-11")
         self.assertEqual(exported["health"]["latestAttemptStatus"], "error")
+
+    def test_standard_board_refresh_backfills_scored_provenance(self):
+        from app.store import save_board_data as save
+
+        board = BOARD_BY_SLUG["overall"]
+        rows = self.rows(1)
+        save(board, rows, "2026-01-01T00:00:00+00:00")
+        with db.get_conn() as conn:
+            conn.execute(
+                "UPDATE models SET source_id=NULL, upstream_id=NULL WHERE slug='model-0'"
+            )
+        save(board, rows, "2026-01-02T00:00:00+00:00", source_id="modelsage")
+        with db.get_conn() as conn:
+            row = conn.execute(
+                "SELECT source_id,upstream_id FROM models WHERE slug='model-0'"
+            ).fetchone()
+        self.assertEqual(row["source_id"], "modelsage")
+        self.assertEqual(row["upstream_id"], "model-0")
 
     def test_publish_freshness_budget_matches_client_stale_threshold(self):
         from app.publish import SNAPSHOT_MAX_AGE_HOURS, snapshot_health
@@ -482,7 +585,7 @@ class TrustTests(unittest.TestCase):
                     },
                 },
             ),
-            patch("app.publish.write_snapshot") as write_snapshot,
+            patch("app.publish.write_artifacts") as write_artifacts,
             patch(
                 "app.publish.refresh_all",
                 new=AsyncMock(return_value={
@@ -497,7 +600,7 @@ class TrustTests(unittest.TestCase):
         self.assertEqual(result["reason"], "incomplete_snapshot")
         self.assertEqual(result["health"]["failedBoards"], ["current"])
         self.assertEqual(result["integrityErrors"]["boardsWithoutData"], ["empty"])
-        write_snapshot.assert_not_called()
+        write_artifacts.assert_not_called()
 
     def test_migration_does_not_invent_attempts(self):
         import sqlite3

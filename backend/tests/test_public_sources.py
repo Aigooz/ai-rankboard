@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock, patch
 from app import db
 from app.boards import BOARD_BY_SLUG
 from app.model_identity import canonical_model_slug
-from app.public_sources import parse_aider_polyglot, parse_evalplus
+from app.public_sources import parse_aider_polyglot, parse_evalplus, parse_openrouter_catalog
 from app.publish import restore_baseline
 from app.scraper import fetch_board
 from app.snapshot import build_snapshot
-from app.store import save_board_data
+from app.store import save_board_data, upsert_catalog_models
 
 AIDER = """
 - model: Example reasoner (high)
@@ -41,6 +41,378 @@ EVALPLUS = {
 
 
 class PublicSourceParserTests(unittest.TestCase):
+    def test_openrouter_catalog_keeps_models_without_scores_or_invented_dates(self):
+        models = parse_openrouter_catalog({
+            "data": [
+                {
+                    "id": "vendor/example-model",
+                    "name": "Example Model",
+                    "context_length": 131072,
+                    "created": 1760000000,
+                    "description": "Public description",
+                },
+                {
+                    "id": "vendor/duplicate-name",
+                    "name": "Example Model",
+                    "context_length": 8192,
+                },
+            ],
+        })
+        self.assertEqual(len(models), 1)
+        self.assertEqual(models[0]["upstream_id"], "vendor/example-model")
+        self.assertEqual(models[0]["vendor"], "vendor")
+        self.assertEqual(models[0]["context_window"], "131,072")
+        self.assertIsNone(models[0]["release_date"])
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog.db"
+                db.init_db()
+                connection = db.connect()
+                try:
+                    changed = upsert_catalog_models(
+                        models, "2026-11-28T00:00:00+00:00", catalog_source="openrouter"
+                    )
+                    self.assertEqual(changed, 1)
+                    row = connection.execute(
+                        "SELECT first_seen_at,catalog_source,catalog_status,release_date "
+                        "FROM models WHERE upstream_id=?",
+                        ("vendor/example-model",),
+                    ).fetchone()
+                    self.assertIsNotNone(row)
+                    self.assertIsNone(row["release_date"])
+                finally:
+                    connection.close()
+
+                models[0]["display_name"] = "Example Model Updated"
+                changed = upsert_catalog_models(
+                    models, "2026-11-28T01:00:00+00:00", catalog_source="openrouter"
+                )
+                self.assertEqual(changed, 1)
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_catalog_fill_does_not_overwrite_scored_model_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "provenance.db"
+                db.init_db()
+                with db.get_conn() as conn:
+                    conn.execute(
+                        """INSERT INTO models(
+                               slug, display_name, vendor, source_id, upstream_id,
+                               catalog_source, catalog_status, first_seen_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            "example-model",
+                            "Example Model",
+                            "vendor",
+                            "evalplus",
+                            "benchmark-row",
+                            None,
+                            None,
+                            "2026-01-01T00:00:00+00:00",
+                            "2026-01-01T00:00:00+00:00",
+                        ),
+                    )
+                changed = upsert_catalog_models(
+                    [{
+                        "slug": "example-model",
+                        "display_name": "Example Model",
+                        "upstream_id": "vendor/example-model",
+                        "vendor": "vendor",
+                        "source_url": "https://openrouter.ai/vendor/example-model",
+                    }],
+                    "2026-11-28T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                self.assertEqual(changed, 1)
+                with db.get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT source_id, upstream_id, catalog_source, catalog_status "
+                        "FROM models WHERE slug='example-model'"
+                    ).fetchone()
+                self.assertEqual(row["source_id"], "evalplus")
+                self.assertEqual(row["upstream_id"], "benchmark-row")
+                self.assertEqual(row["catalog_source"], "openrouter")
+                self.assertEqual(row["catalog_status"], "active")
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_catalog_never_overwrites_scored_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog-metadata.db"
+                db.init_db()
+                save_board_data(
+                    BOARD_BY_SLUG["evalplus-humaneval-plus"],
+                    [{
+                        "name": "GPT-4o",
+                        "slug": "gpt-4o",
+                        "vendor": "OpenAI",
+                        "license": "proprietary",
+                        "context_window": "128k",
+                        "source_url": "https://example.com/scored",
+                        "rank": 1,
+                        "score": 90,
+                        "score_ci": None,
+                        "votes": None,
+                        "price_in": None,
+                        "price_out": None,
+                        "currency": "USD",
+                    }],
+                    "2026-01-01T00:00:00+00:00",
+                )
+                upsert_catalog_models(
+                    [{
+                        "slug": "gpt-4o",
+                        "display_name": "GPT-4o",
+                        "upstream_id": "openai/gpt-4o",
+                        "vendor": "wrong-vendor",
+                        "params_b": 8,
+                        "context_window": "8k",
+                        "source_url": "https://openrouter.ai/openai/gpt-4o",
+                    }],
+                    "2026-01-02T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                with db.get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT vendor,params_b,context_window,source_url,source_id "
+                        "FROM models WHERE slug='gpt-4o'"
+                    ).fetchone()
+                self.assertEqual(row["vendor"], "OpenAI")
+                self.assertIsNone(row["params_b"])
+                self.assertEqual(row["context_window"], "128k")
+                self.assertEqual(row["source_url"], "https://example.com/scored")
+                self.assertEqual(row["source_id"], "evalplus")
+
+                # A later scored refresh must replace catalog-only metadata rather
+                # than being blocked by the catalog's provisional ids.
+                save_board_data(
+                    BOARD_BY_SLUG["evalplus-humaneval-plus"],
+                    [{
+                        "name": "GPT-4o",
+                        "slug": "openai/gpt-4o",
+                        "vendor": "OpenAI",
+                        "license": "proprietary",
+                        "context_window": "128k",
+                        "source_url": "https://example.com/scored",
+                        "rank": 1,
+                        "score": 91,
+                        "score_ci": None,
+                        "votes": None,
+                        "price_in": None,
+                        "price_out": None,
+                        "currency": "USD",
+                    }],
+                    "2026-01-03T00:00:00+00:00",
+                )
+                with db.get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT source_id,upstream_id FROM models WHERE slug='gpt-4o'"
+                    ).fetchone()
+                self.assertEqual(row["source_id"], "evalplus")
+                self.assertEqual(row["upstream_id"], "openai/gpt-4o")
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_scored_refresh_replaces_catalog_only_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog-first.db"
+                db.init_db()
+                upsert_catalog_models(
+                    [{
+                        "slug": "gpt-4o",
+                        "display_name": "GPT-4o",
+                        "upstream_id": "openai/gpt-4o",
+                        "vendor": "wrong-vendor",
+                        "params_b": 8,
+                        "context_window": "8k",
+                        "source_url": "https://openrouter.ai/openai/gpt-4o",
+                    }],
+                    "2026-01-01T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                save_board_data(
+                    BOARD_BY_SLUG["evalplus-humaneval-plus"],
+                    [{
+                        "name": "GPT-4o",
+                        "slug": "openai/gpt-4o",
+                        "vendor": "OpenAI",
+                        "license": "proprietary",
+                        "context_window": "128k",
+                        "source_url": "https://example.com/scored",
+                        "rank": 1,
+                        "score": 90,
+                        "score_ci": None,
+                        "votes": None,
+                        "price_in": None,
+                        "price_out": None,
+                        "currency": "USD",
+                    }],
+                    "2026-01-02T00:00:00+00:00",
+                )
+                with db.get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT vendor,params_b,context_window,source_url,source_id,"
+                        "upstream_id,catalog_source,catalog_status "
+                        "FROM models WHERE slug='gpt-4o'"
+                    ).fetchone()
+                self.assertEqual(row["vendor"], "OpenAI")
+                self.assertIsNone(row["params_b"])
+                self.assertEqual(row["context_window"], "128k")
+                self.assertEqual(row["source_url"], "https://example.com/scored")
+                self.assertEqual(row["source_id"], "evalplus")
+                self.assertEqual(row["upstream_id"], "openai/gpt-4o")
+                self.assertEqual(row["catalog_source"], "openrouter")
+                self.assertEqual(row["catalog_status"], "active")
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_catalog_removal_hides_only_unscored_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog-removed.db"
+                db.init_db()
+                models = [
+                    {"slug": "kept", "display_name": "Kept", "upstream_id": "v/kept"},
+                    {"slug": "gone", "display_name": "Gone", "upstream_id": "v/gone"},
+                ]
+                upsert_catalog_models(
+                    models, "2026-01-01T00:00:00+00:00", catalog_source="openrouter"
+                )
+                upsert_catalog_models(
+                    models[:1], "2026-01-02T00:00:00+00:00", catalog_source="openrouter"
+                )
+                snapshot = build_snapshot()
+                self.assertIn("kept", snapshot["models"])
+                self.assertNotIn("gone", snapshot["models"])
+                with db.get_conn() as conn:
+                    status = conn.execute(
+                        "SELECT catalog_status FROM models WHERE slug='gone'"
+                    ).fetchone()
+                self.assertEqual(status["catalog_status"], "removed")
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_catalog_removal_keeps_scored_rows_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog-scored-removal.db"
+                db.init_db()
+                save_board_data(
+                    BOARD_BY_SLUG["evalplus-humaneval-plus"],
+                    [{"name": "Scored", "slug": "scored", "vendor": "Vendor",
+                      "license": None, "context_window": None, "source_url": None,
+                      "rank": 1, "score": 90, "score_ci": None, "votes": None,
+                      "price_in": None, "price_out": None, "currency": "USD"}],
+                    "2026-01-01T00:00:00+00:00",
+                )
+                upsert_catalog_models(
+                    [{"slug": "scored", "display_name": "Scored",
+                      "upstream_id": "vendor/scored"}],
+                    "2026-01-02T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                upsert_catalog_models(
+                    [],
+                    "2026-01-03T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                with db.get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT catalog_status FROM models WHERE slug='scored'"
+                    ).fetchone()
+                self.assertEqual(row["catalog_status"], "active")
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_catalog_removal_marks_only_unscored_rows_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "catalog-mixed-removal.db"
+                db.init_db()
+                upsert_catalog_models(
+                    [
+                        {"slug": "scored", "display_name": "Scored",
+                         "upstream_id": "vendor/scored"},
+                        {"slug": "catalog-only", "display_name": "Catalog Only",
+                         "upstream_id": "vendor/catalog-only"},
+                    ],
+                    "2026-01-01T00:00:00+00:00",
+                    catalog_source="openrouter",
+                )
+                save_board_data(
+                    BOARD_BY_SLUG["evalplus-humaneval-plus"],
+                    [{"name": "Scored", "slug": "scored", "vendor": "Vendor",
+                      "license": None, "context_window": None, "source_url": None,
+                      "rank": 1, "score": 90, "score_ci": None, "votes": None,
+                      "price_in": None, "price_out": None, "currency": "USD"}],
+                    "2026-01-02T00:00:00+00:00",
+                )
+                upsert_catalog_models(
+                    [], "2026-01-03T00:00:00+00:00", catalog_source="openrouter"
+                )
+                with db.get_conn() as conn:
+                    rows = {
+                        row["slug"]: row["catalog_status"]
+                        for row in conn.execute(
+                            "SELECT slug,catalog_status FROM models ORDER BY slug"
+                        )
+                    }
+                self.assertEqual(rows, {
+                    "catalog-only": "removed",
+                    "scored": "active",
+                })
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_unscored_models_without_catalog_are_cleaned_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "orphans.db"
+                db.init_db()
+                board = BOARD_BY_SLUG["aider-polyglot"]
+                save_board_data(
+                    board,
+                    [{"name": "Old Name", "slug": "old", "vendor": None,
+                      "license": None, "context_window": None, "source_url": None,
+                      "rank": 1, "score": 50, "score_ci": None, "votes": None,
+                      "price_in": None, "price_out": None, "currency": "USD"}],
+                    "2026-01-01T00:00:00+00:00",
+                )
+                save_board_data(
+                    board,
+                    [{"name": "New Name", "slug": "new", "vendor": None,
+                      "license": None, "context_window": None, "source_url": None,
+                      "rank": 1, "score": 60, "score_ci": None, "votes": None,
+                      "price_in": None, "price_out": None, "currency": "USD"}],
+                    "2026-01-02T00:00:00+00:00",
+                )
+                with db.get_conn() as conn:
+                    slugs = {row["slug"] for row in conn.execute("SELECT slug FROM models")}
+                self.assertNotIn("old", slugs)
+                self.assertIn("new-name", slugs)
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
     def test_aider_metric_configuration_and_honest_nulls(self):
         rows = parse_aider_polyglot(AIDER)
         self.assertEqual(len(rows), 3)

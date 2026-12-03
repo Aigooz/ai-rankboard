@@ -27,10 +27,17 @@ class SnapshotSourcesTest {
     @Test fun officialSourceProvidesMirrorsAndKeepsApiLast() {
         val candidates = snapshotSourceCandidates(apiUrl)
         assertEquals(rawUrl, candidates.first().url)
+        assertTrue(candidates.first { it.host == "raw.githubusercontent.com" }.isManifestAuthority)
+        assertTrue(candidates.last().isManifestAuthority)
         assertTrue(candidates.any { it.host == "gh-proxy.com" })
         assertTrue(candidates.any { it.host == "ghfast.top" })
         assertTrue(candidates.any { it.host == "cdn.jsdelivr.net" })
         assertEquals("GitHub API", candidates.last().label)
+        assertTrue(
+            candidates
+                .filter { it.host != "raw.githubusercontent.com" && it.host != "api.github.com" }
+                .none { it.isManifestAuthority },
+        )
         // 每个入口都必须能推出自己的校验文件地址。
         candidates.forEach { candidate ->
             val hashUrl = snapshotHashUrl(candidate.url)
@@ -61,6 +68,65 @@ class SnapshotSourcesTest {
             "https://api.github.com/repos/o/r/contents/leaderboards.json.sha256?ref=dev#x",
             snapshotHashUrl("https://api.github.com/repos/o/r/contents/leaderboards.json?ref=dev#x"),
         )
+    }
+
+    @Test fun manifestUrlUsesJsonEndpointWithChecksumFallback() {
+        assertEquals(
+            "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.manifest.json",
+            snapshotManifestUrl(rawUrl),
+        )
+        assertEquals(
+            "https://api.github.com/repos/o/r/contents/leaderboards.manifest.json?ref=dev#x",
+            snapshotManifestUrl("https://api.github.com/repos/o/r/contents/leaderboards.json?ref=dev#x"),
+        )
+        assertEquals(
+            "https://api.github.com/repos/o/r/contents/leaderboards.manifest.json.sha256?ref=dev#x",
+            snapshotManifestHashUrl("https://api.github.com/repos/o/r/contents/leaderboards.json?ref=dev#x"),
+        )
+    }
+
+    @Test fun manifestRelativeDataUrlResolvesAgainstManifestWithoutChangingHost() {
+        val manifestUrl = "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.manifest.json"
+        assertEquals(
+            "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.json",
+            resolveSnapshotManifestDataUrl(manifestUrl, "leaderboards.json"),
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.json",
+            resolveSnapshotManifestDataUrl(manifestUrl, null),
+        )
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "https://evil.example/leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "http://raw.githubusercontent.com/leaderboards.json"))
+    }
+
+    @Test fun manifestDataUrlRejectsUnsafeUrlFormsAndHostChanges() {
+        val manifestUrl = "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.manifest.json"
+        val apiManifestUrl =
+            "https://api.github.com/repos/Aigooz/ai-rankboard/contents/leaderboards.manifest.json?ref=main"
+
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "//evil.example/leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "\\\\evil.example\\leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "http://raw.githubusercontent.com/leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "https://cdn.jsdelivr.net/leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl(manifestUrl, "https://user:pass@raw.githubusercontent.com/leaderboards.json"))
+        assertNull(resolveSnapshotManifestDataUrl("https://user@raw.githubusercontent.com/a/b/leaderboards.manifest.json", null))
+        assertEquals(
+            "https://api.github.com/repos/Aigooz/ai-rankboard/contents/leaderboards.json?ref=main",
+            resolveSnapshotManifestDataUrl(apiManifestUrl, "leaderboards.json"),
+        )
+        assertNull(resolveSnapshotManifestDataUrl(
+            apiManifestUrl,
+            "https://api.github.com/repos/evil/repo/contents/leaderboards.json?ref=main",
+        ))
+        assertNull(resolveSnapshotManifestDataUrl(apiManifestUrl, "//api.github.com/repos/evil/repo/contents/x"))
+    }
+
+    @Test fun customManifestAuthorityStaysOnConfiguredOrigin() {
+        val custom = "https://example.com/data/leaderboards.json"
+        val source = snapshotSourceCandidates(custom).single()
+
+        assertTrue(source.isManifestAuthority)
+        assertEquals("example.com", source.host)
     }
 
     @Test fun skipDownloadOnlyWhenHashMatches() {

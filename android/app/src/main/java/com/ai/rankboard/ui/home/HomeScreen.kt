@@ -2,6 +2,7 @@ package com.ai.rankboard.ui.home
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -20,14 +22,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -47,18 +54,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.rankboard.RankboardApp
 import com.ai.rankboard.data.EntryDto
 import com.ai.rankboard.data.ModelRegion
 import com.ai.rankboard.data.Periods
 import com.ai.rankboard.ui.common.AppCard
+import com.ai.rankboard.ui.common.AppWordmark
+import com.ai.rankboard.ui.common.HeaderIconAction
 import com.ai.rankboard.ui.common.MetricTile
+import com.ai.rankboard.ui.common.MobileEyebrow
+import com.ai.rankboard.ui.common.MobileStatPill
 import com.ai.rankboard.ui.common.RankBadge
 import com.ai.rankboard.ui.common.ScoreBar
 import com.ai.rankboard.ui.common.SearchField
@@ -67,6 +80,7 @@ import com.ai.rankboard.ui.common.SourceBadge
 import com.ai.rankboard.ui.common.VendorIcon
 import com.ai.rankboard.ui.common.openUrl
 import com.ai.rankboard.ui.common.scoreColor
+import com.ai.rankboard.ui.common.sourceVisual
 import java.util.Locale
 
 private val SORT_OPTIONS = listOf(
@@ -79,6 +93,8 @@ private val SORT_OPTIONS = listOf(
 @Composable
 fun HomeScreen(
     onOpenModel: (String) -> Unit,
+    onOpenCompare: () -> Unit,
+    onOpenFavorites: () -> Unit,
     defaultTab: String = "overall",
     compactList: Boolean = false,
     showOverview: Boolean = true,
@@ -101,43 +117,27 @@ fun HomeScreen(
                     .background(MaterialTheme.colorScheme.background)
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp)
-                    .padding(top = 10.dp, bottom = 12.dp),
+                    .padding(top = 8.dp, bottom = 10.dp),
             ) {
-                SearchField(
-                    value = state.query,
-                    onValueChange = vm::setQuery,
-                    placeholder = "搜索模型或厂商",
-                )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 10.dp),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(HOME_TABS, key = { it.dimension }) { tab ->
-                        val selected = state.tab == tab.dimension
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f),
-                            modifier = Modifier.clickable { vm.selectTab(tab.dimension) },
-                        ) {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            )
-                        }
-                    }
+                    AppWordmark(
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HeaderIconAction(
+                        icon = Icons.Outlined.StarBorder,
+                        contentDescription = "打开我的收藏",
+                        onClick = onOpenFavorites,
+                    )
+                    HeaderIconAction(
+                        icon = Icons.AutoMirrored.Filled.CompareArrows,
+                        contentDescription = "打开模型对比",
+                        onClick = onOpenCompare,
+                    )
                 }
-                FilterSummaryBar(
-                    activeCount = state.activeFilterCount(),
-                    snapshotDate = state.snapshotInfo?.generatedAt?.take(10).orEmpty(),
-                    onClick = { filterSheetOpen = true },
-                    modifier = Modifier.padding(top = 10.dp),
-                )
             }
         },
     ) { padding ->
@@ -148,110 +148,173 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            when {
-                state.loading && state.entries.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (state.loading && state.entries.isEmpty() && state.boardsForTab.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         CircularProgressIndicator()
-                    }
-                }
-                !state.loading && state.entries.isEmpty() -> {
-                    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        com.ai.rankboard.ui.common.BoardTrustCard(
-                            state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard },
-                            state.snapshotInfo?.generatedAt,
-                        )
-                        com.ai.rankboard.ui.common.HleReferenceEntry(
-                            state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard }, state.hleReference,
-                        )
                         Text(
-                            when {
-                                state.offline -> "无网络且无本地缓存，请联网后下拉刷新"
-                                state.regionFilter != ModelRegion.ALL || state.vendorFilter.isNotEmpty() ||
-                                    state.licenseFilter.isNotEmpty() || state.query.isNotBlank() -> "没有符合筛选条件的模型"
-                                else -> "暂无数据"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            "正在整理榜单情报",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                return@PullToRefreshBox
+            }
+
+            val activeBoard = state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard }
+                ?: state.boardsForTab.firstOrNull { it.slug == state.selectedBoard }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item(key = "discovery-search") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        item(key = "board-trust") {
-                            com.ai.rankboard.ui.common.BoardTrustCard(
-                                state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard }
-                                    ?: state.boardsForTab.firstOrNull { it.slug == state.selectedBoard },
-                                state.snapshotInfo?.generatedAt,
-                            )
-                            com.ai.rankboard.ui.common.HleReferenceEntry(
-                                state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard }, state.hleReference,
+                        SearchField(
+                            value = state.query,
+                            onValueChange = vm::setQuery,
+                            placeholder = "搜索模型、厂商",
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterActionButton(
+                            activeCount = state.activeFilterCount(),
+                            onClick = { filterSheetOpen = true },
+                        )
+                    }
+                }
+                item(key = "dimension-rail") {
+                    DimensionRail(
+                        selected = state.tab,
+                        onSelect = vm::selectTab,
+                    )
+                }
+                item(key = "board-spotlight") {
+                    BoardSpotlight(
+                        state = state,
+                        board = activeBoard,
+                        onSelectBoard = vm::selectBoard,
+                        onSelectPeriod = vm::setPeriod,
+                        onSort = vm::setSort,
+                        onSwitchBoard = { filterSheetOpen = true },
+                    )
+                }
+                item(key = "board-provenance") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        com.ai.rankboard.ui.common.BoardTrustCard(
+                            activeBoard,
+                            state.snapshotInfo?.generatedAt,
+                        )
+                        com.ai.rankboard.ui.common.HleReferenceEntry(activeBoard, state.hleReference)
+                    }
+                }
+                if (state.offline) {
+                    item(key = "offline-banner") {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                        ) {
+                            Text(
+                                "离线数据 · 下拉可刷新",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                             )
                         }
-                        if (state.offline) {
-                            item {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
-                                ) {
-                                    Text(
-                                        "离线数据 · 下拉可刷新",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                        if (showOverview) {
-                            item {
-                                LeaderboardOverview(
-                                    state = state,
-                                    onOpenModel = onOpenModel,
-                                    onSelectSource = vm::setSourceFilter,
-                                    scoreMin = state.scoreMin,
-                                    scoreMax = state.scoreMax,
+                    }
+                }
+                if (state.entries.isNotEmpty() && showOverview) {
+                    item(key = "leaderboard-overview") {
+                        LeaderboardOverview(
+                            state = state,
+                            onOpenModel = onOpenModel,
+                            scoreMin = state.scoreMin,
+                            scoreMax = state.scoreMax,
+                        )
+                    }
+                }
+                if (state.entries.isNotEmpty()) {
+                    item(key = "ranking-header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                MobileEyebrow("LEADERBOARD")
+                                Text(
+                                    text = "完整榜单",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Black,
                                 )
                             }
-                        }
-                        items(state.entries, key = { it.slug }) { entry ->
-                            ModelRow(
-                                entry = entry,
-                                scoreMin = state.scoreMin,
-                                scoreMax = state.scoreMax,
-                                compact = compactList,
-                                onClick = { onOpenModel(entry.slug) },
+                            Text(
+                                text = "${state.total} 个模型",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        item {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when {
-                                    state.loadingMore -> CircularProgressIndicator(Modifier.width(28.dp))
-                                    state.entries.size < state.total -> {
-                                        LaunchedEffect(
-                                            state.entries.size,
-                                            state.selectedBoard,
-                                            state.query,
-                                            state.sort,
-                                        ) {
-                                            vm.loadMore()
-                                        }
-                                    }
-                                    else -> Text(
-                                        "已加载全部 ${state.total} 个模型",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                    }
+                }
+                if (state.entries.isEmpty() && !state.loading) {
+                    item(key = "empty-results") {
+                        EmptyDiscovery(
+                            message = when {
+                                state.offline -> "无网络且无本地缓存，请联网后下拉刷新"
+                                state.regionFilter != ModelRegion.ALL ||
+                                    state.vendorFilter.isNotEmpty() ||
+                                    state.licenseFilter.isNotEmpty() ||
+                                    state.query.isNotBlank() -> "没有符合筛选条件的模型"
+                                else -> "暂无数据"
+                            },
+                            hasFilters = state.activeFilterCount() > 0 || state.query.isNotBlank(),
+                            onClear = {
+                                vm.clearValueFilters()
+                                vm.setQuery("")
+                            },
+                        )
+                    }
+                }
+                items(state.entries, key = { it.slug }) { entry ->
+                    ModelRow(
+                        entry = entry,
+                        scoreMin = state.scoreMin,
+                        scoreMax = state.scoreMax,
+                        compact = compactList,
+                        onClick = { onOpenModel(entry.slug) },
+                    )
+                }
+                item(key = "list-footer") {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            state.loadingMore -> CircularProgressIndicator(Modifier.width(28.dp))
+                            state.entries.size < state.total -> {
+                                LaunchedEffect(
+                                    state.entries.size,
+                                    state.selectedBoard,
+                                    state.query,
+                                    state.sort,
+                                ) {
+                                    vm.loadMore()
                                 }
                             }
+                            state.entries.isNotEmpty() -> Text(
+                                "已加载全部 ${state.total} 个模型",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -276,6 +339,304 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun DimensionRail(
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(selected) {
+        val index = HOME_TABS.indexOfFirst { it.dimension == selected }
+        if (index >= 0) listState.animateScrollToItem(index)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MobileEyebrow("榜单类型")
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${HOME_TABS.size} 个分类",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        LazyRow(
+            state = listState,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(end = 2.dp),
+        ) {
+            items(HOME_TABS, key = { it.dimension }) { tab ->
+                val active = selected == tab.dimension
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (active) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentColor = if (active) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    border = if (active) null else BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = { onSelect(tab.dimension) },
+                        ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterActionButton(
+    activeCount: Int,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        modifier = Modifier
+            .size(width = 54.dp, height = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Filled.Tune,
+                contentDescription = "筛选榜单",
+                modifier = Modifier.size(21.dp),
+            )
+            if (activeCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp),
+                ) {
+                    Text(
+                        text = activeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardSpotlight(
+    state: HomeUiState,
+    board: com.ai.rankboard.data.BoardDto?,
+    onSelectBoard: (String) -> Unit,
+    onSelectPeriod: (String) -> Unit,
+    onSort: (String) -> Unit,
+    onSwitchBoard: () -> Unit,
+) {
+    val source = board?.sourceId?.takeIf { it.isNotBlank() } ?: "modelsage"
+    val sourceVisual = sourceVisual(source)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0C3D36),
+        contentColor = Color.White,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.1f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(17.dp)
+                                .background(sourceVisual.color, RoundedCornerShape(5.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = sourceVisual.shortLabel,
+                                color = Color.White,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                        Text(
+                            text = sourceVisual.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "快照 ${state.snapshotInfo?.generatedAt?.take(10).orEmpty().ifBlank { "未获取" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.55f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = board?.name ?: "正在选择榜单",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = board?.metric?.name
+                            ?: board?.scoreType?.takeIf { it.isNotBlank() }
+                            ?: "指标口径以来源说明为准",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = state.total.toString(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Black,
+                        color = Color(0xFFFFD27A),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "个结果",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.58f),
+                    )
+                }
+            }
+            QuickChipsRow(
+                state = state,
+                onPeriod = onSelectPeriod,
+                onBoard = onSelectBoard,
+                onSort = onSort,
+                dark = true,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${state.entries.size}/${state.total} 已加载",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White.copy(alpha = 0.1f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onSwitchBoard),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "筛选",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDiscovery(
+    message: String,
+    hasFilters: Boolean,
+    onClear: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(10.dp).size(22.dp),
+                )
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (hasFilters) {
+                TextButton(onClick = onClear) {
+                    Text("清除条件")
+                }
+            }
+        }
+    }
+}
+
 internal fun androidx.compose.foundation.lazy.LazyListScope.usageRankingItems(
     board: com.ai.rankboard.data.BoardDto?,
     entries: List<EntryDto>,
@@ -290,45 +651,39 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.usageRankingItems(
         item(key = "usage-provenance") {
             val context = LocalContext.current
             Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                 ),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SourceBadge(sourceId = "openrouter", selected = true)
+                    SourceBadge(sourceId = "openrouter", selected = true)
+                    Column(Modifier.weight(1f)) {
                         Text(
                             "周 token 使用趋势",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Spacer(Modifier.weight(1f))
-                        TextButton(
-                            onClick = { sourceUrl?.let { openUrl(context, it) } },
-                            enabled = sourceUrl != null,
-                        ) {
-                            Text("原始榜 ↗", style = MaterialTheme.typography.labelSmall)
-                        }
+                        Text(
+                            "上游 ${upstreamDateLabel(upstream)} · 仅统计聚合网关",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        "上游更新时间：${upstreamDateLabel(upstream)}。抓取时间不替代上游更新时间。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "仅统计 OpenRouter 聚合网关，不代表模型能力、质量、市场份额或全球调用量。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    TextButton(
+                        onClick = { sourceUrl?.let { openUrl(context, it) } },
+                        enabled = sourceUrl != null,
+                    ) {
+                        Text("原始榜", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
@@ -508,6 +863,7 @@ private fun QuickChipsRow(
     onBoard: (String) -> Unit,
     onSort: (String) -> Unit,
     modifier: Modifier = Modifier,
+    dark: Boolean = false,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -519,6 +875,7 @@ private fun QuickChipsRow(
                     label = "${option.label} · ${option.count}",
                     selected = state.period == option.id,
                     onClick = { onPeriod(option.id) },
+                    dark = dark,
                 )
             }
         } else {
@@ -527,6 +884,7 @@ private fun QuickChipsRow(
                     label = board.name,
                     selected = state.selectedBoard == board.slug,
                     onClick = { onBoard(board.slug) },
+                    dark = dark,
                 )
             }
         }
@@ -535,28 +893,50 @@ private fun QuickChipsRow(
                 label = label,
                 selected = state.sort == key,
                 onClick = { onSort(key) },
+                dark = dark,
             )
         }
     }
 }
 
 @Composable
-private fun QuickChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun QuickChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    dark: Boolean = false,
+) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f),
-        modifier = Modifier.clickable(onClick = onClick),
+        color = when {
+            dark && selected -> Color(0xFFFFD27A)
+            dark -> Color.White.copy(alpha = 0.1f)
+            selected -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
+        },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = when {
+                    dark && selected -> Color(0xFF2F2500)
+                    dark -> Color.White.copy(alpha = 0.78f)
+                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -564,38 +944,30 @@ private fun QuickChip(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun LeaderboardOverview(
     state: HomeUiState,
     onOpenModel: (String) -> Unit,
-    onSelectSource: (String?) -> Unit,
     scoreMin: Double?,
     scoreMax: Double?,
 ) {
     val topModels = state.entries.take(3)
     AppCard(Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SectionHeader(
-                title = "当前结果速览",
+                title = "TOP 3",
                 trailing = {
-                    if (state.offline) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                        ) {
-                            Text(
-                                "离线",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (state.offline) "离线快照" else "当前榜单前三",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.offline) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 },
             )
             if (topModels.isNotEmpty()) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
                     topModels.forEach { entry ->
                         TopModelCard(
@@ -608,52 +980,6 @@ private fun LeaderboardOverview(
                     }
                 }
             }
-            val recentModels = state.recentModels.filter { state.regionFilter.matches(it.vendor) }
-            if (recentModels.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "最近上新")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(recentModels, key = { it.slug }) { entry ->
-                            RecentModelChip(
-                                entry = entry,
-                                onClick = { onOpenModel(entry.slug) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (state.tab !in Periods.supported) {
-                DataSourceStrip(
-                    sources = state.allBoardsForTab
-                        .groupingBy { it.sourceId }
-                        .eachCount()
-                        .toList(),
-                    selectedSource = state.sourceFilter,
-                    onSelectSource = onSelectSource,
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MetricTile(
-                    label = "模型",
-                    value = state.total.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = "榜单",
-                    value = state.allBoardsForTab.size.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-
-            }
-            Text(
-                text = "快照生成：${state.snapshotInfo?.generatedAt?.take(10).orEmpty().ifBlank { "未获取" }}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
@@ -663,12 +989,16 @@ private fun RecentModelChip(entry: EntryDto, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 9.dp),
         ) {
             VendorIcon(vendor = entry.vendor, size = 20.dp)
             Column {
@@ -710,22 +1040,22 @@ private fun TopModelCard(
     }
     val isFirst = entry.rank == 1
     Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = if (isFirst) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(8.dp),
+        color = if (isFirst) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.44f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (isFirst) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            if (isFirst) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
         ),
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.clickable(role = Role.Button, onClick = onClick),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 7.dp, vertical = if (isFirst) 13.dp else 9.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = overviewRankLabel(entry.rank),
@@ -734,19 +1064,19 @@ private fun TopModelCard(
                 fontWeight = FontWeight.Bold,
                 color = accent,
             )
-            VendorIcon(vendor = entry.vendor, size = if (isFirst) 30.dp else 25.dp)
+            VendorIcon(vendor = entry.vendor, size = 26.dp)
             Text(
                 text = parseModelStrength(entry.displayName).first,
-                style = if (isFirst) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                minLines = 2,
+                maxLines = 1,
+                minLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = entry.score?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                style = if (isFirst) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall,
                 fontFamily = FontFamily.Monospace,
                 color = scoreColor(entry.score, scoreMin, scoreMax),
             )
@@ -755,6 +1085,7 @@ private fun TopModelCard(
                 minScore = scoreMin,
                 maxScore = scoreMax,
                 modifier = Modifier.fillMaxWidth(),
+                height = 4.dp,
             )
         }
     }

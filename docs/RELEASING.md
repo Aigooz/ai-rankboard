@@ -71,3 +71,22 @@ python scripts/prepare_release.py --version 0.20.16 --output dist/release
 - 检查 CI、网页部署、数据快照工作流，不把“工作流已触发”当成“已成功发布”。
 
 失败时先保留上一正式版下载入口，不发布未完成的草稿，不通过更换密钥或关闭完整性校验来绕过错误。
+
+## 数据快照发布
+
+榜单数据不跟随 APK 版本发布，使用仓库根目录的 `leaderboards.json` 作为官方数据快照。一次发布同时写出六件套：
+
+```text
+leaderboards.json
+leaderboards.json.sha256
+leaderboards.manifest.json
+leaderboards.manifest.json.sha256
+leaderboards.status.json
+leaderboards.status.json.sha256
+```
+
+发布前先校验榜单完整性，再执行模型身份审计；任一当前注册榜无可用数据、来源缺数据或存在阻断性身份冲突时，不替换上一份快照。业务指纹不变时复用主快照字节、revision 和生成时间；有业务变化或身份审计变化时递增 revision。状态、健康信息和首次发现时间不会为了制造“更新”而伪造上游发布时间。
+
+`.github/workflows/snapshot.yml` 以 30 分钟为目标频率，在每小时第 17、47 分钟运行，并接受 `repository_dispatch` 的 `refresh-snapshot` 事件。每轮默认在榜单、资讯与模型目录刷新后执行一次有界发布日期维护，单轮最多处理 12 条缺失记录，避免把全量回填拖进时效刷新；手动运行可选择 `skip_release_dates` 跳过这一步。GitHub cron 不保证准时，外部事件也需要仓库外的触发方持有合适令牌；当前仓库配置了入口，但尚未接入固定触发服务。上线后应实际检查一次运行、目标目录同步、机器人的提交和 Pages 的 `workflow_run` 部署，不能只看到任务进入队列就判定成功。
+
+网页、Android、iOS 先探测 manifest，再按 SHA-256 下载变化的快照；三端回到前台最多每 15 分钟检查一次。以上是前台检查与增量分发，不是 APNs/FCM 推送。后台 WorkManager 与系统省电策略仍可能导致延迟，不能承诺实时。

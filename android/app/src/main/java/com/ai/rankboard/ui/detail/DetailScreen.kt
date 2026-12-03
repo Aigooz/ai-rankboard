@@ -83,31 +83,21 @@ fun DetailScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        state.model?.displayName ?: "模型详情",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            com.ai.rankboard.ui.common.MobilePageHeader(
+                eyebrow = "MODEL DETAIL / 模型",
+                title = state.model?.displayName ?: "模型详情",
+                subtitle = state.model?.vendor?.takeIf { it.isNotBlank() } ?: "厂商未获取",
+                onBack = onBack,
+                trailing = {
+                    com.ai.rankboard.ui.common.HeaderIconAction(
+                        icon = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                        onClick = vm::toggleFavorite,
+                        tint = if (isFavorite) MaterialTheme.colorScheme.secondary
+                        else MaterialTheme.colorScheme.onSurface,
+                        containerColor = if (isFavorite) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLowest,
                     )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = vm::toggleFavorite) {
-                        Icon(
-                            if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            contentDescription = if (isFavorite) "取消收藏" else "收藏",
-                            tint = if (isFavorite) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
                 },
             )
         },

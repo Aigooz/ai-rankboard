@@ -15,20 +15,37 @@ from .config import (
     FETCH_INTERVAL_HOURS,
 )
 from .db import get_conn, init_db, now_iso
-from .service import refresh_all
+from .hardware_catalog import build_hardware_snapshot
+from .service import RefreshBusyError, refresh_all
+from .upcoming_products import build_upcoming_snapshot
 
 logging.basicConfig(level=logging.INFO)
 
 scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
+log = logging.getLogger("scheduler")
+
+
+async def scheduled_refresh() -> None:
+    try:
+        await refresh_all()
+    except RefreshBusyError:
+        log.info("scheduled refresh skipped: refresh already running")
+    except Exception as exc:  # noqa: BLE001
+        log.exception("scheduled refresh failed: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    scheduler.add_job(refresh_all, "interval", hours=FETCH_INTERVAL_HOURS, id="refresh_all")
+    scheduler.add_job(
+        scheduled_refresh,
+        "interval",
+        hours=FETCH_INTERVAL_HOURS,
+        id="refresh_all",
+    )
     scheduler.start()
     # 首轮抓取放到后台：完整榜单抓取需要几分钟，不能阻塞服务启动。
-    first_refresh = asyncio.create_task(refresh_all())
+    first_refresh = asyncio.create_task(scheduled_refresh())
     try:
         yield
     finally:
@@ -171,6 +188,21 @@ def model_detail(model_slug: str):
     return {"model": dict(model), "scores": [dict(r) for r in scores]}
 
 
+@app.get("/v1/hardware")
+def hardware_catalog():
+    """Expose the curated device catalog without coupling it to model scores."""
+    return {
+        **build_hardware_snapshot(),
+        "upcomingSignals": build_upcoming_snapshot(),
+    }
+
+
+@app.get("/v1/hardware/upcoming")
+def upcoming_hardware():
+    """Expose fresh launch signals separately from verified specifications."""
+    return build_upcoming_snapshot()
+
+
 def require_admin_token(x_admin_token: str | None) -> None:
     if not ALLOW_UNAUTHENTICATED_REFRESH and x_admin_token != ADMIN_TOKEN:
         raise HTTPException(401, "invalid admin token")
@@ -179,11 +211,15 @@ def require_admin_token(x_admin_token: str | None) -> None:
 @app.post("/v1/admin/refresh")
 async def admin_refresh(
     slugs: list[str] | None = None,
+    include_release_dates: bool = False,
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ):
     require_admin_token(x_admin_token)
     unknown = sorted(set(slugs or []) - BOARD_BY_SLUG.keys())
     if unknown:
         raise HTTPException(400, f"unknown boards: {', '.join(unknown)}")
-    results = await refresh_all(slugs)
+    try:
+        results = await refresh_all(slugs, include_release_dates=include_release_dates)
+    except RefreshBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"results": results}

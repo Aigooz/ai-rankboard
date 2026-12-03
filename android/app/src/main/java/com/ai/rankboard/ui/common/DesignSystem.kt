@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,8 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private val CardShape = RoundedCornerShape(10.dp)
-private val InnerShape = RoundedCornerShape(8.dp)
+private val CardShape = RoundedCornerShape(8.dp)
+private val InnerShape = RoundedCornerShape(7.dp)
 
 @Composable
 fun AppCard(
@@ -109,7 +110,7 @@ fun RankBadge(
     Surface(
         shape = InnerShape,
         color = tint.copy(alpha = 0.11f),
-        modifier = modifier.size(width = width, height = 30.dp),
+        modifier = modifier.size(width = width, height = 28.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -168,6 +169,8 @@ fun SearchField(
                 text = placeholder,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         leadingIcon = {
@@ -188,7 +191,7 @@ fun SearchField(
                 }
             }
         },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -198,6 +201,8 @@ fun SearchField(
         ),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp),
     )
 }

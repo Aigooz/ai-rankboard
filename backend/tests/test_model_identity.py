@@ -1,6 +1,10 @@
 import unittest
+import tempfile
+from pathlib import Path
 
-from app.model_identity import canonical_slug
+from app import db
+from app.model_identity import audit_model_identity, canonical_slug
+from app.snapshot import identity_audit
 
 
 class ModelIdentityTests(unittest.TestCase):
@@ -28,6 +32,74 @@ class ModelIdentityTests(unittest.TestCase):
             canonical_slug("Claude 4.5 Opus (high)"),
             canonical_slug("Claude Opus 4.5 (high with fallback)"),
         )
+
+    def test_qwen_separator_variants_join_existing_slug_style(self) -> None:
+        for name in ("Qwen 3 Max", "Qwen3 Max", "Qwen-3 Max"):
+            self.assertEqual(canonical_slug(name), "qwen3-max")
+        self.assertEqual(canonical_slug("Qwen 3.5 Plus"), "qwen3-5-plus")
+        self.assertEqual(canonical_slug("Qwen3.5 Plus"), "qwen3-5-plus")
+        self.assertEqual(canonical_slug("Qwen 4"), "qwen4")
+        self.assertEqual(canonical_slug("Qwen4"), "qwen4")
+        self.assertEqual(canonical_slug("Qwen-14B-Chat"), "qwen-14b-chat")
+
+    def test_upstream_collision_across_slugs_blocks_publication(self) -> None:
+        audit = audit_model_identity([
+            {"slug": "model-a", "source_id": "openrouter", "upstream_id": "vendor/model"},
+            {"slug": "model-b", "source_id": "openrouter", "upstream_id": "vendor/model"},
+        ])
+        self.assertFalse(audit["ok"])
+        self.assertIn(
+            "upstream_id_collision",
+            {conflict["code"] for conflict in audit["conflicts"]},
+        )
+
+    def test_same_upstream_id_from_different_sources_is_not_a_collision(self) -> None:
+        audit = audit_model_identity([
+            {"slug": "model-a", "source_id": "openrouter", "upstream_id": "vendor/model"},
+            {"slug": "model-b", "source_id": "benchmark", "upstream_id": "vendor/model"},
+        ])
+        self.assertTrue(audit["ok"])
+
+    def test_snapshot_audit_reads_complete_rows_including_catalog_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, old_dir = db.DB_PATH, db.DATA_DIR
+            try:
+                db.DATA_DIR = Path(tmp)
+                db.DB_PATH = Path(tmp) / "identity.db"
+                db.init_db()
+                audit = identity_audit({
+                    "models": {
+                        "collapsed": {
+                            "slug": "collapsed",
+                            "source_id": "source",
+                            "upstream_id": "vendor/a",
+                        }
+                    }
+                })
+                self.assertTrue(audit["ok"])
+                with db.get_conn() as conn:
+                    conn.execute(
+                        """INSERT INTO models(slug,display_name,source_id,upstream_id,
+                               first_seen_at,updated_at)
+                           VALUES (?,?,?,?,?,?)""",
+                        ("collapsed", "Collapsed", "source", "vendor/a",
+                         "2026-01-01", "2026-01-01"),
+                    )
+                    conn.execute(
+                        """INSERT INTO models(slug,display_name,source_id,upstream_id,
+                               first_seen_at,updated_at)
+                           VALUES (?,?,?,?,?,?)""",
+                        ("complete", "Complete", "source", "vendor/a",
+                         "2026-01-01", "2026-01-01"),
+                    )
+                audit = identity_audit({"models": {"collapsed": {"slug": "collapsed"}}})
+                self.assertFalse(audit["ok"])
+                self.assertIn(
+                    "upstream_id_collision",
+                    {conflict["code"] for conflict in audit["conflicts"]},
+                )
+            finally:
+                db.DB_PATH, db.DATA_DIR = old_path, old_dir
 
 
 if __name__ == "__main__":
