@@ -331,5 +331,3 @@ extension ModelDetail: Decodable {
         hasScores = try container.decodeFirstIfPresent(Bool.self, [.hasScores, .hasScoresCamel]) ?? false
     }
 }
-
-}

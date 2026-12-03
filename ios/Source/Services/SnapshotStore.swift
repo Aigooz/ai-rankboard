@@ -125,7 +125,7 @@ final class SnapshotStore: ObservableObject {
         // A clock rollback must not suppress foreground checks until wall time
         // catches up with the stored timestamp.
         if now < lastAttempt { return true }
-        return now.timeIntervalSince(lastAttempt) >= maximum(0, minimumSeconds)
+        return now.timeIntervalSince(lastAttempt) >= max(0, minimumSeconds)
     }
 
     static func manifestURL(for dataURL: URL) -> URL? {
