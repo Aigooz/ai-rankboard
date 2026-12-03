@@ -1,6 +1,5 @@
 package com.ai.rankboard.ui.compare
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Check
@@ -32,7 +29,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -70,6 +66,7 @@ import com.ai.rankboard.ui.common.scoreColor
 fun CompareScreen(
     onBack: () -> Unit,
     onOpenModel: (String) -> Unit,
+    isRoot: Boolean = false,
     vm: CompareViewModel = viewModel(
         factory = CompareViewModel.factory(LocalContext.current.applicationContext as RankboardApp),
     ),
@@ -90,7 +87,7 @@ fun CompareScreen(
                 eyebrow = "COMPARE / 对比",
                 title = "模型对比",
                 subtitle = "${state.selectedSlugs.size}/${CompareViewModel.MAX_MODELS} 已选 · 同一榜单内比能力与价格",
-                onBack = onBack,
+                onBack = onBack.takeUnless { isRoot },
                 trailing = {
                     com.ai.rankboard.ui.common.HeaderIconAction(
                         icon = Icons.Filled.Add,
@@ -176,50 +173,6 @@ fun CompareScreen(
             onToggleFavorite = vm::toggleFavorite,
             onDismiss = { vm.setPickerOpen(false) },
         )
-    }
-}
-
-@Composable
-private fun CompareTopBar(
-    selectedCount: Int,
-    onBack: () -> Unit,
-    onOpenPicker: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "模型对比",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "$selectedCount/${CompareViewModel.MAX_MODELS} 已选",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            TextButton(onClick = onOpenPicker) {
-                Icon(
-                    Icons.Filled.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text("选择")
-            }
-        }
     }
 }
 

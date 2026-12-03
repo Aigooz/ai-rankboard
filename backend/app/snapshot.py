@@ -15,12 +15,10 @@ from pathlib import Path
 
 from .boards import BOARD_BY_SLUG, LIVEBENCH
 from .db import get_conn, init_db
-from .hardware_catalog import build_hardware_snapshot
-from .model_identity import audit_model_identity
+from .model_identity import audit_model_identity, inherit_release_dates
 from .store import HISTORY_LIMIT, HISTORY_ENTRY_LIMIT, clean_model_name
 from .trust import health_info, metric_info
 from .benchmark_references import HLE_REFERENCE
-from .upcoming_products import build_upcoming_snapshot
 
 SCHEMA_VERSION = 3
 MANIFEST_SCHEMA_VERSION = 1
@@ -204,6 +202,9 @@ def build_snapshot() -> dict:
             row["slug"]: _model_snapshot_item(row)
             for row in model_rows
         }
+        for slug, evidence in inherit_release_dates(models).items():
+            models[slug]["release_date"] = evidence["release_date"]
+            models[slug]["release_date_source_url"] = evidence["source_url"]
 
         entries = defaultdict(list)
         metadata_by_board = {
@@ -230,7 +231,10 @@ def build_snapshot() -> dict:
                     "params_b": item["params_b"],
                     "license": item["license"],
                     "context_window": item["context_window"],
-                    "release_date": item["release_date"],
+                    "release_date": (
+                        item["release_date"]
+                        or models.get(item["slug"], {}).get("release_date")
+                    ),
                     "first_seen_at": item["first_seen_at"],
                     "firstSeenAt": item["first_seen_at"],
                     "rank": item["rank"],
@@ -321,8 +325,6 @@ def build_snapshot() -> dict:
         },
         "dataStatus": build_data_status(boards),
     }
-    snapshot["hardware"] = build_hardware_snapshot()
-    snapshot["hardware"]["upcomingSignals"] = build_upcoming_snapshot()
     if usage:
         snapshot["usageRanking"] = usage
     if news:
@@ -423,33 +425,6 @@ def business_fingerprint(snapshot: dict) -> str:
             for observation in observations
         ]
     source["historyByBoard"] = history
-    hardware = source.get("hardware")
-    if isinstance(hardware, dict):
-        hardware = dict(hardware)
-        hardware.pop("generatedAt", None)
-        upcoming = hardware.get("upcomingSignals")
-        if isinstance(upcoming, dict):
-            upcoming = dict(upcoming)
-            upcoming.pop("generatedAt", None)
-            upcoming.pop("observedAt", None)
-            upcoming_sources = []
-            for item in upcoming.get("sources", []):
-                item = dict(item)
-                item.pop("checkedAt", None)
-                item.pop("lastSuccessAt", None)
-                upcoming_sources.append(item)
-            upcoming["sources"] = upcoming_sources
-            upcoming_signals = []
-            for item in upcoming.get("signals", []):
-                item = dict(item)
-                item.pop("fetchedAt", None)
-                # Freshness is a presentation label derived from wall-clock
-                # age. It must not create a new publication revision.
-                item.pop("freshness", None)
-                upcoming_signals.append(item)
-            upcoming["signals"] = upcoming_signals
-            hardware["upcomingSignals"] = upcoming
-        source["hardware"] = hardware
     canonical = json.dumps(
         source,
         ensure_ascii=False,

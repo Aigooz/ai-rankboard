@@ -62,11 +62,23 @@ fun boardCompactStatus(board: BoardDto?, now: Instant = Instant.now()): String {
 fun filterBoardsBySource(boards: List<BoardDto>, sourceId: String?): List<BoardDto> =
     if (sourceId == null) boards else boards.filter { it.sourceId == sourceId }
 
-/** Current evaluations precede explicitly historical releases; providers stay neutral. */
-fun orderedBoards(boards: List<BoardDto>): List<BoardDto> =
-    boards.withIndex()
-        .sortedWith(compareBy<IndexedValue<BoardDto>> { it.value.historical }.thenBy { it.value.name }.thenBy { it.value.slug })
+/** Keep a stable, task-relevant default while never promoting one provider by brand. */
+fun orderedBoards(boards: List<BoardDto>): List<BoardDto> {
+    val defaultRank = mapOf(
+        "overall" to 0,
+        "coding" to 1,
+        "agent" to 2,
+        "value" to 3,
+        "speed" to 4,
+    )
+    return boards.withIndex()
+        .sortedWith(compareBy<IndexedValue<BoardDto>> {
+            if (it.value.historical) 1 else 0
+        }.thenBy {
+            defaultRank[it.value.slug] ?: Int.MAX_VALUE
+        }.thenBy { it.value.name }.thenBy { it.value.slug })
         .map { it.value }
+}
 
 fun boardHealthLines(board: BoardDto, now: Instant = Instant.now()): List<String> = buildList {
     val success = board.health?.lastSuccessAt?.takeIf { it.isNotBlank() } ?: board.lastSuccessAt

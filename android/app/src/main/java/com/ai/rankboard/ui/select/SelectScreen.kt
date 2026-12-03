@@ -58,6 +58,7 @@ import com.ai.rankboard.ui.common.MobileEyebrow
 import com.ai.rankboard.ui.common.MobilePageHeader
 import com.ai.rankboard.ui.common.RankboardSegmentedTab
 import com.ai.rankboard.ui.common.VendorIcon
+import com.ai.rankboard.ui.home.releaseDateLabel
 import java.util.Locale
 
 internal data class ScenarioBoard(
@@ -581,7 +582,7 @@ private fun modelMeta(entry: EntryDto): String = buildList {
 
 private fun latestMeta(entry: EntryDto): String = buildList {
     add(entry.vendor ?: "未知厂商")
-    entry.releaseDate?.take(10)?.let { add(it) }
+    add(releaseDateLabel(entry.releaseDate))
     if (entry.rank > 0) add("综合 #${entry.rank}")
     entry.blendedPriceCny()?.let { add(formatBlendedPriceText(it)) }
 }.joinToString(" · ")

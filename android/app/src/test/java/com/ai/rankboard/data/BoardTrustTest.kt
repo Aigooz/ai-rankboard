@@ -48,6 +48,13 @@ class BoardTrustTest {
         val current = BoardDto("livebench-v2-overall", "LiveBench 2.0", "overall")
         assertEquals(listOf(current, old), orderedBoards(listOf(old, current)))
     }
+    @Test fun primaryModelLeaderboardsPrecedeSourceSpecificDefaults() {
+        val boards = listOf(
+            BoardDto("livebench-v2-overall", "LiveBench 2.0 综合", "overall"),
+            BoardDto("overall", "综合能力", "overall"),
+        )
+        assertEquals(listOf("overall", "livebench-v2-overall"), orderedBoards(boards).map { it.slug })
+    }
     @Test fun safeSourceLinksOnly() {
         assertEquals("https://livebench.ai/", sourceHttpUrl(" https://livebench.ai/ "))
         listOf(null, "", "javascript:alert(1)", "file:///etc/passwd", "https:///no-host", "/local").forEach {

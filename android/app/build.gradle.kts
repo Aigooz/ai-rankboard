@@ -15,8 +15,8 @@ android {
         applicationId = "com.ai.rankboard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 83
-        versionName = "0.20.33"
+        versionCode = 84
+        versionName = "0.20.34"
         buildConfigField(
             "String",
             "SNAPSHOT_URL",

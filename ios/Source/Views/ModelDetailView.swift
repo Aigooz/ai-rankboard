@@ -59,7 +59,7 @@ struct ModelDetailView: View {
                 infoRow("参数规模", entry.paramsB.map { "\(formatNumber($0))B" } ?? detail?.paramsB.map { "\(formatNumber($0))B" } ?? "未知")
                 infoRow("上下文长度", entry.contextWindow ?? detail?.contextWindow ?? "未知")
                 infoRow("许可证", entry.license ?? detail?.license ?? "未知")
-                infoRow("发布时间", entry.releaseDate ?? detail?.releaseDate ?? "未知")
+                infoRow("发布时间", releaseDateLabel(entry.releaseDate ?? detail?.releaseDate))
                 infoRow("数据时间", entry.fetchedAt.isEmpty ? snapshot.generatedAt : entry.fetchedAt)
                 if let sourceURL = entry.sourceUrl ?? detail?.sourceUrl, let url = URL(string: sourceURL) {
                     Link(destination: url) {

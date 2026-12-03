@@ -26,6 +26,10 @@ struct RankingsView: View {
             .filter { $0.dimension == (usageOnly ? "usage" : dimension) }
             .sorted {
                 if $0.historical != $1.historical { return !$0.historical }
+                let preferred = ["overall", "coding", "agent", "value", "speed"]
+                let leftPriority = preferred.firstIndex(of: $0.slug).map { $0 + 1 } ?? Int.max
+                let rightPriority = preferred.firstIndex(of: $1.slug).map { $0 + 1 } ?? Int.max
+                if leftPriority != rightPriority { return leftPriority < rightPriority }
                 let nameOrder = $0.name.localizedCaseInsensitiveCompare($1.name)
                 return nameOrder == .orderedSame ? $0.slug < $1.slug : nameOrder == .orderedAscending
             }
@@ -93,14 +97,7 @@ struct RankingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if !usageOnly {
-                        HStack(spacing: 14) {
-                            NavigationLink {
-                                DevicesView(store: store, embedsNavigation: false)
-                            } label: {
-                                Label("设备与芯片", systemImage: "iphone")
-                            }
-                            filterMenu
-                        }
+                        filterMenu
                     }
                 }
             }
@@ -286,6 +283,11 @@ struct RankingsView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .frame(minHeight: 28)
+                Text(entry.map { releaseDateLabel($0.releaseDate) } ?? "发布日期待核实")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(entry?.score.map { String(format: "%.1f", $0) } ?? "-")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(scoreColor(entry?.score, minScore: scoreRange?.min, maxScore: scoreRange?.max))
@@ -387,9 +389,7 @@ struct RankingsView: View {
         if let params = entry.paramsB {
             parts.append("\(formatNumber(params))B")
         }
-        if let date = entry.releaseDate {
-            parts.append(String(date.prefix(10)))
-        }
+        parts.append(releaseDateLabel(entry.releaseDate))
         return parts.joined(separator: " · ")
     }
 

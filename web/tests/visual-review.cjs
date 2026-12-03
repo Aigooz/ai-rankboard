@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { pathToFileURL } = require('node:url');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const root = path.resolve(__dirname, '..');
@@ -12,16 +11,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const artifacts = path.resolve(root, '../dist/ui-feedback');
   fs.mkdirSync(artifacts, { recursive: true });
   const snapshot = JSON.parse(fs.readFileSync(process.env.REVIEW_SNAPSHOT || path.join(root, 'leaderboards.json'), 'utf8'));
-  if (!snapshot.hardware && process.env.REVIEW_USE_HARDWARE_FIXTURE === '1') {
-    const { hardwareFixture } = await import(pathToFileURL(path.join(__dirname, 'hardware-fixture.mjs')).href);
-    snapshot.hardware = hardwareFixture();
-  }
   const snapshotBody = JSON.stringify(snapshot);
   const snapshotSha256 = crypto.createHash('sha256').update(snapshotBody).digest('hex');
-    const browser = await chromium.launch({
-      headless: true,
-      executablePath: process.env.PLAYWRIGHT_EXECUTABLE || undefined,
-    });
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_EXECUTABLE || undefined,
+  });
   try {
     const page = await browser.newPage({viewport:{width:1440,height:1000}});
     const errors = [];
@@ -57,6 +52,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.waitForSelector('.board-info', {state:'attached'});
     const firstRow = await page.locator('.data-table tbody tr').first().boundingBox();
     assert.ok(firstRow && firstRow.y < 1000, 'first leaderboard row should be visible in the initial desktop viewport');
+    assert.ok(await page.locator('.data-table tbody tr').first().getByText(/^发布 \d{4}-\d{2}-\d{2}$/).count() > 0, 'leaderboard rows must show an explicit release date');
+    assert.equal(await page.locator('a[href="#/devices"]').count(), 0, 'hardware navigation must not exist');
+    await page.goto('https://rankboard.test/#/devices');
+    await page.locator('.data-table tbody tr').first().waitFor();
+    assert.equal(await page.locator('.workspace-head h1').first().textContent(), '模型情报，先看清尺子');
     assert.equal(await page.locator('.board-info').getAttribute('open'), null);
     assert.equal(await page.locator('.trust-note').count(), 0);
     assert.equal(await page.locator('.board-info .time-grid').isVisible(), false);
@@ -80,69 +80,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('[data-favorite]').first().click();
     await page.screenshot({path:path.join(artifacts, 'compact-mobile.png')});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({width,height:844});
+      await page.goto('https://rankboard.test/');
+      await page.locator('.data-table tbody tr').first().waitFor();
+      const navFits = await page.locator('.mobile-nav a').evaluateAll((nodes) => nodes.every((node) => {
+        const item = node.getBoundingClientRect();
+        return item.left >= -1 && item.right <= innerWidth + 1;
+      }));
+      assert.equal(navFits, true, `${width}px mobile navigation must remain fully visible`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px model page must not overflow`);
+    }
     await page.locator('.compare-tray-action').click();
     await page.waitForURL('**/#/compare');
     await page.getByRole('heading', { name: '独立模型对比', exact: true }).waitFor();
     await page.locator('#compare-board').waitFor();
-    assert.equal(await page.locator('.board-info .time-grid').isVisible(), false);
-    await page.screenshot({path:path.join(artifacts, 'compact-mobile-compare.png')});
-    await page.goto('https://rankboard.test/?width=390#/devices');
-    await page.getByRole('heading', { name: '移动设备情报台', exact: true }).waitFor();
-    const hero = await page.getByRole('heading', { name: '移动设备情报台', exact: true }).boundingBox();
-    const topbar = await page.locator('.app-topbar').boundingBox();
-    assert.ok(hero && topbar && hero.y >= topbar.y + topbar.height - 1, 'device title must start below sticky topbar');
-    for (const width of [1440, 390, 320]) {
-      await page.setViewportSize({width, height: width === 1440 ? 1000 : 844});
-      await page.goto(`https://rankboard.test/?width=${width}#/devices`);
-      await page.evaluate(() => window.scrollTo({top: 0, behavior: 'instant'}));
-      await page.getByRole('heading', { name: '移动设备情报台', exact: true }).waitFor();
-      const heroTitleBox = await page.getByRole('heading', { name: '移动设备情报台', exact: true }).boundingBox();
-      const appHeaderBox = await page.locator('.app-topbar').boundingBox();
-      assert.ok(
-        heroTitleBox && appHeaderBox && heroTitleBox.y >= appHeaderBox.y + appHeaderBox.height - 1,
-        `${width}px device hero title must remain below the sticky header`
-      );
-      if (await page.locator('.phone-hardware-table').count() === 0) {
-        await page.locator('[data-device-section="phones"]').click();
-      }
-      await page.locator('.phone-hardware-table').waitFor();
-      assert.equal(await page.locator('.phone-hardware-table tbody tr:not(.hardware-detail-row)').count(), 8);
-      assert.equal(await page.locator('.phone-hardware-table .hardware-link[href^="https://search.jd.com/"]').count(), 8);
-      assert.equal(await page.locator('.phone-hardware-table .hardware-link[href^="https://s.taobao.com/"]').count(), 8);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px device page must not overflow`);
-      const navSelector = width <= 940 ? '.mobile-nav a' : '.app-sidebar .app-nav a';
-      const navFits = await page.locator(navSelector).evaluateAll(nodes =>
-        nodes.every(node => {
-          const item = node.getBoundingClientRect();
-          return item.left >= -1 && item.right <= innerWidth + 1;
-        })
-      );
-      assert.equal(navFits, true, `${width}px navigation links must remain fully visible`);
-      await page.screenshot({path:path.join(artifacts, `devices-${width}-phones.png`), fullPage:false});
-      await page.locator('.phone-hardware-table .hardware-row-details > summary').first().click();
-      assert.equal(await page.locator('.phone-hardware-table .hardware-spec-grid').first().isVisible(), true);
-      await page.screenshot({path:path.join(artifacts, `devices-${width}-specs.png`), fullPage:false});
-      await page.locator('[data-device-section="chips"]').click();
-      await page.locator('.chip-hardware-table').waitFor();
-      assert.equal(await page.locator('.chip-hardware-table tbody tr:not(.hardware-detail-row)').count(), 3);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px chip page must not overflow`);
-      await page.screenshot({path:path.join(artifacts, `devices-${width}-chips.png`), fullPage:false});
-      await page.locator('[data-device-section="upcoming"]').click();
-      await page.locator('.upcoming-radar-shell').waitFor();
-      await page.evaluate(() => scrollTo(0, 0));
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px upcoming page must not overflow`);
-      const selectedUpcoming = page.locator('.device-tabs [data-device-section="upcoming"]');
-      assert.equal(await selectedUpcoming.evaluate(node => {
-        const item = node.getBoundingClientRect(), strip = node.parentElement.getBoundingClientRect();
-        return item.left >= strip.left - 1 && item.right <= strip.right + 1;
-      }), true, `${width}px selected upcoming tab must stay visible`);
-      await page.screenshot({path:path.join(artifacts, `devices-${width}-upcoming.png`), fullPage:false});
-      await page.locator('[data-device-section="reviews"]').click();
-      await page.locator('.review-hardware-table').waitFor();
-      assert.equal(await page.locator('.review-hardware-table tbody tr').count(), 4);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px review page must not overflow`);
-      await page.screenshot({path:path.join(artifacts, `devices-${width}-reviews.png`), fullPage:false});
-    }
     await page.goto('https://rankboard.test/');
     await page.locator('[data-dimension="coding"]').click();
     for (const slug of ['aider-polyglot', 'evalplus-humaneval-plus', 'evalplus-mbpp-plus']) {
@@ -188,6 +140,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       }), true, `${route} mobile heading and page width must stay aligned`);
     }
     assert.deepEqual(errors, []);
-    console.log('PASS browser: discovery tabs, global search, width-390 compare tray, and 1440/390/320px devices; screenshots in dist/ui-feedback');
+    console.log('PASS browser: ranking tabs, global search, compare tray, and responsive model pages; screenshots in dist/ui-feedback');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

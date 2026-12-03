@@ -11,12 +11,10 @@ from .store import (
     save_model_dates_by_slug,
     save_news_articles,
     save_usage_trend,
-    sync_hardware_catalog,
     upsert_catalog_models,
     upsert_board_meta,
 )
 from .scraper import fetch_openrouter_catalog_models
-from .upcoming_products import fetch_upcoming_products, save_upcoming_collection
 
 log = logging.getLogger("service")
 
@@ -201,67 +199,6 @@ async def _refresh_catalog_measured() -> dict:
     return result
 
 
-async def _refresh_hardware_measured() -> dict:
-    started = time.perf_counter()
-    try:
-        async with _DB_WRITE_LOCK:
-            count = sync_hardware_catalog()
-        result = {"status": "ok", "products": count}
-    except Exception as exc:  # noqa: BLE001
-        log.warning("hardware catalog refresh failed error=%s", exc)
-        result = {"status": "error", "products": 0}
-    result["duration_seconds"] = round(time.perf_counter() - started, 3)
-    log.info(
-        "source refresh complete source=hardware_catalog duration_seconds=%.3f "
-        "products=%d status=%s",
-        result["duration_seconds"],
-        result["products"],
-        result["status"],
-    )
-    return result
-
-
-async def _refresh_upcoming_measured() -> dict:
-    started = time.perf_counter()
-    try:
-        collection = await fetch_upcoming_products()
-        async with _DB_WRITE_LOCK:
-            saved = save_upcoming_collection(collection)
-        result = {
-            "status": (
-                collection["status"]
-                if collection["status"] == "ok"
-                else "error" if collection["status"] == "error" else "degraded"
-            ),
-            "signals": len(collection.get("signals") or []),
-            "saved": saved,
-            "sources": sum(
-                1
-                for source in collection.get("sources", [])
-                if source.get("status") == "ok"
-            ),
-        }
-    except Exception as exc:  # noqa: BLE001
-        log.warning("upcoming products refresh failed error=%s", exc)
-        result = {
-            "status": "error",
-            "signals": 0,
-            "saved": 0,
-            "sources": 0,
-        }
-    result["duration_seconds"] = round(time.perf_counter() - started, 3)
-    log.info(
-        "source refresh complete source=upcoming_products duration_seconds=%.3f "
-        "signals=%d saved=%d sources=%d status=%s",
-        result["duration_seconds"],
-        result["signals"],
-        result["saved"],
-        result["sources"],
-        result["status"],
-    )
-    return result
-
-
 async def refresh_all(
     slugs=None,
     *,
@@ -298,17 +235,7 @@ async def refresh_all(
             _refresh_catalog_measured(),
             name="refresh-source-openrouter-catalog",
         )
-        hardware_task = asyncio.create_task(
-            _refresh_hardware_measured(),
-            name="refresh-source-hardware-catalog",
-        )
-        upcoming_task = asyncio.create_task(
-            _refresh_upcoming_measured(),
-            name="refresh-source-upcoming-products",
-        )
-        completed = await asyncio.gather(
-            *source_tasks, news_task, catalog_task, hardware_task, upcoming_task
-        )
+        completed = await asyncio.gather(*source_tasks, news_task, catalog_task)
         board_results: dict[str, dict] = {}
         usage_result = {"status": "skipped", "models": 0}
         for source_results, source_usage in completed[:len(source_tasks)]:
@@ -317,9 +244,6 @@ async def refresh_all(
                 usage_result = source_usage
         news_result = completed[len(source_tasks)]
         catalog_result = completed[len(source_tasks) + 1]
-        hardware_result = completed[len(source_tasks) + 2]
-        upcoming_result = completed[len(source_tasks) + 3]
-
         results = {
             board["slug"]: board_results.get(
                 board["slug"],
@@ -330,8 +254,6 @@ async def refresh_all(
         results["usage"] = usage_result
         results["news"] = news_result
         results["catalog"] = catalog_result
-        results["hardware"] = hardware_result
-        results["upcoming"] = upcoming_result
         results["release_dates"] = (
             await _refresh_release_dates_measured(limit=RELEASE_DATE_LIMIT)
             if include_release_dates
@@ -344,7 +266,6 @@ async def refresh_all(
                 isinstance(value, dict)
                 and value.get("status") == "error"
                 and value is not catalog_result
-                and value is not hardware_result
             )
         )
         results["duration_seconds"] = round(time.perf_counter() - started, 3)

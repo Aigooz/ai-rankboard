@@ -110,8 +110,6 @@ class LocalSnapshotDataSource private constructor(
 
     fun benchmarkReference(id: String): BenchmarkReferenceDto? = snapshot.benchmarkReferences?.get(id)
 
-    fun hardware(): HardwareSnapshotDto? = snapshot.hardware
-
     fun info(): SnapshotInfo = infoProvider()
 
     fun boardsForDimension(dimension: String): List<BoardDto> =
@@ -245,15 +243,19 @@ class LocalSnapshotDataSource private constructor(
         return ModelDetailResponse(model, scores)
     }
 
-    /** 取最近 N 天内发布或首次被本站发现的模型；调用方需区分日期语义。 */
+    /** 取最近 N 天内发布了可靠发布日期的模型。 */
     fun recentlyReleasedModels(days: Int = 30, limit: Int = 12): List<EntryDto> {
-        val cutoff = java.time.LocalDate.now().minusDays(days.toLong())
         val currentIndex = index()
         val current = currentIndex.snapshot
+        val generatedDate = current.generatedAt
+            .take(10)
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+            ?: java.time.LocalDate.now()
+        val cutoff = generatedDate.minusDays(days.toLong())
         val overallBySlug = currentIndex.entryIndexesByBoard["overall"].orEmpty()
         return current.models.values.mapNotNull { model ->
             val date = model.releaseDate?.take(10)?.takeIf { it.isNotBlank() }
-                ?: model.firstSeenAt?.take(10)?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
             val release = runCatching { java.time.LocalDate.parse(date) }.getOrNull() ?: return@mapNotNull null
             if (release.isBefore(cutoff)) return@mapNotNull null
@@ -271,7 +273,7 @@ class LocalSnapshotDataSource private constructor(
                 currency = overall?.currency ?: "CNY",
             )
         }
-            .sortedByDescending { it.releaseDate ?: it.firstSeenAt }
+            .sortedByDescending { it.releaseDate }
             .take(limit)
     }
 

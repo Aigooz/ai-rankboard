@@ -47,24 +47,11 @@ class RefreshOrchestrationTests(unittest.IsolatedAsyncioTestCase):
         db.DATA_DIR = Path(self.tmp.name)
         db.DB_PATH = db.DATA_DIR / "refresh.db"
         service._REFRESH_RUNNING = False
-        self.upcoming_patch = patch.object(
-            service,
-            "_refresh_upcoming_measured",
-            new=AsyncMock(return_value={
-                "status": "ok",
-                "signals": 0,
-                "saved": 0,
-                "sources": 4,
-                "duration_seconds": 0,
-            }),
-        )
-        self.upcoming_patch.start()
         await service._REFRESH_LOCK.acquire()
         service._REFRESH_LOCK.release()
 
     async def asyncTearDown(self):
         service._REFRESH_RUNNING = False
-        self.upcoming_patch.stop()
         await service._REFRESH_LOCK.acquire()
         service._REFRESH_LOCK.release()
         db.DB_PATH, db.DATA_DIR = self.original_db_path, self.original_data_dir
@@ -129,6 +116,8 @@ class RefreshOrchestrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["release_dates"]["status"], "skipped")
         self.assertEqual(result["usage"]["status"], "skipped")
         self.assertEqual(result["catalog"]["status"], "ok")
+        self.assertNotIn("hardware", result)
+        self.assertNotIn("upcoming", result)
         release_dates.assert_not_awaited()
 
     async def test_release_dates_are_explicit_maintenance_only(self):

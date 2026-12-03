@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import * as core from '../ranking-core.mjs';
 import * as presentation from '../detail-presentation.mjs';
-import { hardwareFixture } from './hardware-fixture.mjs';
 const source = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8').replace(/^import .*?;\r?\n/gm, '').replace('\ninit();', '\n/* test initialization disabled */');
 function webContext({ fetch: fetchStub = globalThis.fetch, caches: cachesStub = undefined } = {}) {
   const element = { textContent:'', innerHTML:'', hidden:true, style:{}, querySelectorAll:()=>[], querySelector:()=>null };
@@ -382,6 +381,26 @@ test('current LiveBench 2.0 precedes old releases and its matrix does not mix 1.
   assert.doesNotMatch(run('livebenchMatrix()'), /data-board="livebench-overall"/);
 });
 
+test('default overall board prioritizes the cross-source capability leaderboard', () => {
+  const data = structuredClone(old);
+  data.boards.push({
+    slug: 'livebench-v2-overall',
+    name: 'LiveBench 2.0 综合',
+    dimension: 'overall',
+    source_id: 'livebench',
+    kind: 'livebench_v2',
+  });
+  data.entriesByBoard['livebench-v2-overall'] = [{slug:'b',display_name:'B',score:80,rank:1}];
+  const run = ui(data);
+  assert.equal(run('boardsForDimension("overall").map(x => x.slug).join(",")'), 'overall,livebench-v2-overall');
+  run('state.board="livebench-v2-overall"');
+  run('leaderboardTemplate()');
+  assert.equal(run('state.board'), 'livebench-v2-overall');
+  run('state.board=""');
+  run('leaderboardTemplate()');
+  assert.equal(run('state.board'), 'overall');
+});
+
 test('detail supports catalog-only peers and exact pricing provenance without best-rank summary', () => {
  const data=structuredClone(old);
  data.models={catalog:{slug:'catalog',display_name:'Catalog model',vendor:'OpenAI',context_window:'128K',source_url:'https://example.com/catalog-specs'}};
@@ -404,221 +423,31 @@ test('detail invalid rank and absent metadata are not represented as zero or und
  const run=ui(data),html=run('detailTemplate(modelDetail("a"))');assert.match(html,/名次未获取/);assert.match(html,/成绩未获取/);assert.match(html,/未获取/);assert.doesNotMatch(html,/#0|undefined/);
 });
 
-function hardwareSnapshot() {
+test('release dates are explicit and missing values are never replaced with fetch time', () => {
   const data = structuredClone(old);
-  data.hardware = hardwareFixture();
-  data.hardware.upcomingSignals = {
-    version: 1,
-    generatedAt: "2026-11-28T12:00:00Z",
-    observedAt: "2026-11-28T11:00:00Z",
-    status: "degraded",
-    signals: [
-      {
-        id: "signal-rumor",
-        sourceId: "gsmarena",
-        sourceName: "GSMArena",
-        sourceUrl: "https://www.gsmarena.com/",
-        sourceKind: "news_media",
-        sourceTier: "S2",
-        title: "Galaxy S27 Ultra tipped <script>bad</script>",
-        url: "https://www.gsmarena.com/galaxy-s27-rumor.php",
-        publishedAt: "2026-11-28T00:21:02+00:00",
-        fetchedAt: "2026-11-28T12:00:00Z",
-        evidenceLevel: "rumor",
-        brand: "Samsung",
-        productHint: "Galaxy S27 Ultra",
-        category: "phone",
-        expectedWindow: null,
-        expiresAt: "2026-12-12T00:21:02+00:00",
-        freshness: "new",
-      },
-      {
-        id: "signal-official",
-        sourceId: "apple-newsroom",
-        sourceName: "Apple Newsroom",
-        sourceUrl: "https://www.apple.com/newsroom/",
-        sourceKind: "manufacturer_newsroom",
-        sourceTier: "S0",
-        title: "Apple announces iPhone 18",
-        url: "https://www.apple.com/newsroom/2026/11/iphone-18/",
-        publishedAt: "2026-11-27T10:00:00+00:00",
-        fetchedAt: "2026-11-28T12:00:00Z",
-        evidenceLevel: "announced",
-        brand: "Apple",
-        productHint: "iPhone 18",
-        category: "phone",
-        expectedWindow: "September 2026",
-        expiresAt: "2027-01-11T10:00:00+00:00",
-        freshness: "recent",
-      },
-      {
-        id: "unsafe",
-        sourceId: "bad",
-        title: "Unsafe",
-        url: "javascript:alert(1)",
-        evidenceLevel: "rumor",
-      },
-    ],
-    sources: [
-      {
-        id: "gsmarena",
-        name: "GSMArena",
-        url: "https://www.gsmarena.com/",
-        feedUrl: "https://www.gsmarena.com/rss-news-reviews.php3",
-        kind: "news_media",
-        tier: "S2",
-        status: "ok",
-        checkedAt: "2026-11-28T12:00:00Z",
-        lastSuccessAt: "2026-11-28T12:00:00Z",
-        itemCount: 3,
-        error: null,
-      },
-      {
-        id: "9to5mac",
-        name: "9to5Mac",
-        url: "https://9to5mac.com/",
-        feedUrl: "https://9to5mac.com/feed/",
-        kind: "news_media",
-        tier: "S2",
-        status: "error",
-        checkedAt: "2026-11-28T12:00:00Z",
-        lastSuccessAt: "2026-11-27T12:00:00Z",
-        itemCount: 0,
-        error: "来源响应超时",
-      },
-    ],
-    policy: {
-      specsFromSignals: false,
-      releaseDatesInferred: false,
-    },
-  };
-  return data;
-}
-
-test('device directory renders all phones, chips and third-party entries with safe retail links', () => {
-  const data = hardwareSnapshot();
-  data.hardware.reviews = [];
-  data.hardware.reviewsByProduct = {};
-  const run = ui(data);
-  const html = run('devicesTemplate()');
-  assert.match(html, /移动设备情报台/);
-  assert.match(html, /8<\/strong> 台手机/);
-  assert.match(html, /3<\/strong> 颗芯片/);
-  assert.match(html, /data-device-section="phones"/);
-  assert.match(html, /data-device-section="chips"/);
-  assert.match(html, /data-device-section="upcoming"/);
-  assert.match(html, /data-device-section="reviews"/);
-  assert.equal((html.match(/class="hardware-link" href="https:\/\/search\.jd\.com/g) || []).length, 8);
-  assert.equal((html.match(/class="hardware-link" href="https:\/\/s\.taobao\.com/g) || []).length, 8);
-  assert.doesNotMatch(html, /¥0|undefined|NaN/);
-
-  const reviews = run('hardwareReviewTemplate(fixture.hardware)');
-  assert.match(reviews, /安兔兔排行榜/);
-  assert.match(reviews, /DXOMARK/);
-  assert.match(reviews, /SOCPK 芯片资料/);
-  assert.match(reviews, /极客湾/);
-  assert.equal((reviews.match(/打开原页/g) || []).length, 4);
-});
-
-test('upcoming radar distinguishes evidence, attribution and missing launch windows', () => {
-  const run = ui(hardwareSnapshot());
-  run('state.deviceSection = "upcoming"');
-  const html = run('devicesTemplate()');
-  assert.match(html, /新品雷达/);
-  assert.match(html, /部分来源降级/);
-  assert.match(html, /传闻/);
-  assert.match(html, /官方已官宣/);
-  assert.match(html, /官方未公布/);
-  assert.match(html, /September 2026/);
-  assert.match(html, /GSMArena/);
-  assert.match(html, /来源响应超时/);
-  assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
-  assert.doesNotMatch(html, /javascript:|<script>bad<\/script>|undefined|NaN/);
-  assert.equal((html.match(/class="upcoming-signal-card/g) || []).length, 2);
-});
-
-test('upcoming radar has an honest empty state and keeps older snapshots compatible', () => {
-  const data = hardwareSnapshot();
-  data.hardware.upcomingSignals = {
-    version: 1,
-    status: "stale",
-    signals: [],
-    sources: [{ id: "source", name: "Source", url: "https://example.com/", status: "error", error: "暂不可用" }],
-    policy: {},
+  data.entriesByBoard.overall[0].release_date = '2026-11-16';
+  data.entriesByBoard.overall[1] = { slug: 'b', display_name: 'B', vendor: 'Lab', score: 50, rank: 2 };
+  data.models = {
+    a: { slug: 'a', display_name: 'A', vendor: 'OpenAI', release_date: '2026-11-16' },
+    b: { slug: 'b', display_name: 'B', vendor: 'Lab' },
   };
   const run = ui(data);
-  run('state.deviceSection = "upcoming"');
-  const html = run('devicesTemplate()');
-  assert.match(html, /没有通过时效与型号校验的在途线索/);
-  assert.match(html, /显示缓存线索/);
-  assert.match(html, /官方参数不会用新闻补齐/);
-  assert.doesNotMatch(html, /undefined|NaN/);
-
-  const older = ui(structuredClone(old));
-  older('state.deviceSection = "upcoming"');
-  assert.match(older('devicesTemplate()'), /设备资料暂未提供/);
+  assert.equal(run('releaseDateLabel("2026-11-16")'), '发布 2026-11-16');
+  assert.equal(run('releaseDateLabel(null)'), '发布日期待核实');
+  const leaderboard = run('leaderboardTemplate()');
+  assert.match(leaderboard, /发布 2026-11-16/);
+  assert.match(leaderboard, /发布日期待核实/);
+  assert.match(run('detailTemplate(modelDetail("b"))'), /发布日期待核实|资料未获取/);
+  assert.doesNotMatch(run('detailTemplate(modelDetail("b"))'), /2026-12/);
 });
 
-test('phone battery cell falls back to official battery life when capacity is not disclosed', () => {
-  const data = hardwareSnapshot();
-  const run = ui(data);
-  const phones = run('phoneCatalogTemplate(fixture.hardware)');
-  assert.match(phones, /视频续航 31 小时/);
-});
-
-test('device directory uses source fallbacks and escapes untrusted hardware values', () => {
-  const data = hardwareSnapshot();
-  data.hardware.reviews = [
-    null,
-    "bad",
-    { id: "xss", source_id: "geekerwan", title: "<img src=x>", url: "javascript:alert(1)" },
-    { id: "http", source_id: "socpk", title: "HTTP", url: "http://www.socpk.com/" },
-    { id: "safe", source_id: "dxomark", title: "<b>safe</b>", url: "https://www.dxomark.com/smartphones/", observed_at: "2026-11-28" },
-  ];
-  data.hardware.reviewsByProduct = { "iphone-17-pro": "not-an-array", "xiaomi-17": [{ title: "orphan", url: "https://www.geekerwan.com/" }] };
-  data.hardware.products[0].brand = "<script>bad</script>";
-  data.hardware.resolvedSpecsByProduct["iphone-17-pro"].weight.value = "<img src=x>";
-  const run = ui(data);
-  const phones = run('phoneCatalogTemplate(fixture.hardware)');
-  assert.match(phones, /&lt;script&gt;bad&lt;\/script&gt;/);
-  assert.match(phones, /&lt;img src=x&gt;/);
-  assert.doesNotMatch(phones, /<script>bad|<img src=x>/);
-  const reviews = run('hardwareReviewTemplate(fixture.hardware)');
-  assert.match(reviews, /&lt;b&gt;safe&lt;\/b&gt;/);
-  assert.match(reviews, /极客湾/);
-  assert.match(reviews, /DXOMARK/);
-  assert.doesNotMatch(reviews, /javascript:|http:\/\/www\.socpk\.com/);
-});
-
-test('device directory shows conflicts without exposing an unapproved primary value', () => {
-  const data = hardwareSnapshot();
-  data.hardware.resolvedSpecsByProduct["iphone-17-pro"].weight = {
-    field_key: "weight",
-    label: "重量",
-    value: null,
-    unit: null,
-    status: "conflicted",
-    claims: [
-      { value: 204, unit: "克", source_id: "apple", source_url: "https://support.apple.com/zh-cn/125090" },
-      { value: 205, unit: "克", source_id: "honor", source_url: "https://www.honor.com/cn/phones/honor-magic8-pro/spec/" },
-    ],
-  };
-  const run = ui(data);
-  assert.equal(run('hardwareSpecText({status:"conflicted",value:null})'), "冲突，主值暂不采用");
-  const details = run('hardwareSpecDetails(fixture.hardware.resolvedSpecsByProduct["iphone-17-pro"], fixture.hardware.products[0])');
-  assert.match(details, /冲突，主值暂不采用/);
-  assert.match(details, /204 克/);
-  assert.match(details, /205 克/);
-  assert.match(details, /support\.apple\.com/);
-  assert.match(details, /honor\.com/);
-});
-
-test('device directory shows empty state when an older snapshot has no hardware catalog', () => {
+test('retired device route falls back to the model leaderboard and navigation has no hardware entry', () => {
   const run = ui(structuredClone(old));
-  const html = run('devicesTemplate()');
-  assert.match(html, /设备资料暂未提供/);
-  assert.match(html, /不根据旧榜单推断手机规格/);
-  assert.doesNotMatch(html, /¥0|undefined|NaN/);
+  run('location.hash = "#/devices"');
+  assert.equal(run('parseHash().view'), 'leaderboard');
+  const navMarkup = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(navMarkup, /#\/devices|设备与芯片|移动设备情报台|新品雷达/i);
+  assert.match(navMarkup, /href="#\/compare" data-view="compare"/);
 });
 
 test('manifest snapshot download rejects valid lower revisions and keeps the cached snapshot', async () => {

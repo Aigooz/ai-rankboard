@@ -184,7 +184,6 @@ const state = {
   favoritesOnly: false,
   comparison: loadComparison(storage),
   compareBoard: "overall",
-  deviceSection: "phones",
   filtersOpen: false,
   notice: "",
 };
@@ -193,7 +192,6 @@ const VIEW_META = {
   leaderboard: { name: "发现", eyebrow: "MODEL INTELLIGENCE" },
   select: { name: "选型", eyebrow: "MODEL FINDER" },
   trends: { name: "趋势", eyebrow: "MARKET PULSE" },
-  devices: { name: "设备", eyebrow: "MOBILE INTELLIGENCE" },
   sources: { name: "评价视角", eyebrow: "RANKING COMPASS" },
   compare: { name: "模型对比", eyebrow: "SIDE BY SIDE" },
 };
@@ -840,7 +838,6 @@ function normalizeSnapshot(snapshot) {
         publishedAt: article.published_at,
       })),
     } : null,
-    hardware: snapshot.hardware || null,
   };
   normalized.boardBySlug = Object.fromEntries(normalized.boards.map((board) => [board.slug, board]));
   normalized.scoreRanges = Object.fromEntries(Object.entries(entriesByBoard).map(([slug, entries]) => {
@@ -897,7 +894,6 @@ function parseHash() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [path, slug] = hash.split("/");
   if (path === "trends") return { view: "trends" };
-  if (path === "devices") return { view: "devices" };
   if (path === "select") return { view: "select" };
   if (path === "sources") return { view: "sources" };
   if (path === "compare") return { view: "compare" };
@@ -924,12 +920,6 @@ function render() {
     return;
   }
 
-  if (route.view === "devices") {
-    app.innerHTML = devicesTemplate();
-    bindDevices();
-    return;
-  }
-
   if (route.view === "select") {
     app.innerHTML = selectTemplate();
     bindSelect();
@@ -949,7 +939,7 @@ function render() {
 function markActiveNavigation(view) {
   const active = view === "leaderboard" ? "leaderboard" : view;
   const dimensions = Object.fromEntries(DIMENSIONS.map((dimension) => [dimension.slug, dimension.name]));
-  if (["leaderboard", "select", "trends", "devices", "sources", "compare"].includes(active)) {
+  if (["leaderboard", "select", "trends", "sources", "compare"].includes(active)) {
     const name = VIEW_META[active]?.name || VIEW_META.leaderboard.name;
     const eyebrow = active === "leaderboard"
       ? `DISCOVER / ${dimensions[state.dimension] || "综合"}`
@@ -1137,7 +1127,6 @@ function renderCompareTray() {
   tray.hidden = selected.length === 0 || state.loading || !state.snapshot;
   document.documentElement.classList.toggle("has-saved-comparison", !tray.hidden);
   document.getElementById("compare-tray-count").textContent = `${selected.length}/4`;
-  document.getElementById("sidebar-compare-count").textContent = String(selected.length);
   document.getElementById("compare-tray-models").innerHTML = selected.map((slug) => {
     const record = state.snapshot?.entriesByModel?.[slug]?.[0]?.entry;
     const model = state.snapshot?.models?.[slug];
@@ -1661,7 +1650,7 @@ function tableRows(entries) {
         <td class="score-cell">${scoreCell(entry, scoredCount, metric)}</td>
         <td class="num">${formatPrice(price)}</td>
         <td class="num">${escapeHtml(entry.contextWindow || "—")}</td>
-        <td class="num">${escapeHtml(entry.releaseDate || "—")}</td>
+        <td class="num">${escapeHtml(releaseDateLabel(entry.releaseDate))}</td>
         <td>${modelActions(entry.slug)}</td>
       </tr>
     `;
@@ -2115,7 +2104,7 @@ function selectTemplate() {
               ${vendorIcon(entry.vendor)}
               <span class="selection-info">
                 <span class="selection-model">${escapeHtml(entry.displayName)}</span>
-                <span class="latest-meta">${escapeHtml(entry.vendor || "未知厂商")} · ${formatDate(entry.releaseDate)} · 综合 #${entry.rank || "—"}</span>
+                <span class="latest-meta">${escapeHtml(entry.vendor || "未知厂商")} · ${escapeHtml(releaseDateLabel(entry.releaseDate))} · 综合 #${entry.rank || "—"}</span>
               </span>
               <span class="latest-score">
                 <strong>${entry.score == null ? "-" : entry.score.toFixed(1)}</strong>
@@ -2129,693 +2118,6 @@ function selectTemplate() {
   `;
 }
 
-const DEVICE_SECTIONS = [
-  { id: "phones", label: "手机" },
-  { id: "chips", label: "芯片" },
-  { id: "upcoming", label: "新品雷达" },
-  { id: "reviews", label: "第三方评测" },
-];
-
-const HARDWARE_FIELD_ORDER = [
-  "soc", "process", "cpu_name", "cpu_cores", "cpu_clock", "gpu", "npu",
-  "neural_cores", "display_type", "display_size", "resolution", "refresh_rate",
-  "touch_sampling", "pwm_dimming", "peak_brightness", "screen_material", "ram", "ram_type",
-  "storage", "storage_type", "storage_card", "battery", "battery_life",
-  "charging_power", "wireless_charging", "wireless_reverse", "charging_protocols",
-  "weight", "dimensions", "thickness",
-  "water_resistance", "rear_camera", "front_camera", "os", "wifi", "bluetooth",
-  "nfc", "usb", "sim", "modem", "satellite", "uwb", "memory",
-];
-
-const HARDWARE_STATUS_LABELS = {
-  verified: "官方核验",
-  third_party_only: "第三方仅参考",
-  conflicted: "冲突，主值暂不采用",
-};
-
-function devicesTemplate() {
-  const hardware = state.snapshot.hardware;
-  if (!hardware || !Array.isArray(hardware.products)) {
-    return `
-      <div class="view-header">
-        <div>
-          <h1>移动设备与芯片</h1>
-          <p>当前快照未包含设备目录；不根据旧榜单推断手机规格。</p>
-        </div>
-      </div>
-      <section class="panel device-empty">
-        <div class="empty-state">
-          <strong>设备资料暂未提供</strong>
-          <p>本页只展示带来源和核验日期的设备事实。快照更新后会自动出现。</p>
-        </div>
-      </section>
-    `;
-  }
-
-  const section = DEVICE_SECTIONS.some(item => item.id === state.deviceSection)
-    ? state.deviceSection
-    : "phones";
-  const status = hardware.dataStatus || {};
-  const phones = (hardware.products || []).filter(product => product.kind === "phone");
-  const chips = (hardware.products || []).filter(product => product.kind === "chip");
-  const reviews = collectHardwareReviews(hardware);
-  const upcoming = hardware.upcomingSignals || {};
-  const upcomingSignals = Array.isArray(upcoming.signals) ? upcoming.signals : [];
-  const counts = {
-    phones: phones.length,
-    chips: chips.length,
-    upcoming: upcomingSignals.length,
-    reviews: reviews.length,
-  };
-  const sectionContent = section === "chips"
-    ? chipCatalogTemplate(hardware)
-    : section === "upcoming"
-      ? upcomingRadarTemplate(hardware)
-      : section === "reviews"
-        ? hardwareReviewTemplate(hardware)
-        : phoneCatalogTemplate(hardware);
-  const verifiedClaims = status.curatedClaims ?? status.verifiedClaims ?? 0;
-  const radarStatus = upcomingStatusMeta(upcoming.status);
-
-  return `
-    <section class="device-intel-hero" aria-label="移动设备情报概览">
-      <div class="device-intel-copy">
-        <span class="device-intel-kicker">MOBILE INTELLIGENCE</span>
-        <h1>移动设备情报台</h1>
-        <p>官方规格、在途新品与第三方评测入口，各自标注证据层级。</p>
-      </div>
-      <div class="device-intel-kpis">
-        <div class="device-intel-kpi is-verified">
-          <strong>${formatNumber(verifiedClaims)}</strong>
-          <span>官方参数</span>
-        </div>
-        <div class="device-intel-kpi is-radar">
-          <strong>${formatNumber(upcomingSignals.length)}</strong>
-          <span>在途线索</span>
-        </div>
-        <div class="device-intel-kpi is-sources">
-          <strong>${formatNumber((hardware.sources || []).length)}</strong>
-          <span>可追溯来源</span>
-        </div>
-      </div>
-      <div class="device-intel-footer">
-        <span><i class="intel-dot ${radarStatus.tone}" aria-hidden="true"></i>${escapeHtml(radarStatus.label)}</span>
-        <span>规格核验 ${escapeHtml(formatDate(hardware.observedAt))}</span>
-      </div>
-    </section>
-    <section class="hardware-summary" aria-label="设备目录状态">
-      <span><strong>${formatNumber(phones.length)}</strong> 台手机</span>
-      <span><strong>${formatNumber(chips.length)}</strong> 颗芯片</span>
-      <span><strong>${formatNumber(upcomingSignals.length)}</strong> 条在途线索</span>
-      <span><strong>${formatNumber(status.linkOnlySources ?? 0)}</strong> 个仅链接来源</span>
-      <span class="hardware-status">${escapeHtml(status.collectionMode === "curated" ? "人工核验目录" : "状态未提供")}</span>
-    </section>
-    <div class="dimension-tabs device-tabs" role="tablist" aria-label="设备资料分类">
-      ${DEVICE_SECTIONS.map(item => `
-        <button class="chip ${item.id === section ? "active" : ""}" type="button" data-device-section="${item.id}">
-          <span>${item.label}</span><b>${formatNumber(counts[item.id] || 0)}</b>
-        </button>
-      `).join("")}
-    </div>
-    ${sectionContent}
-    <details class="hardware-policy">
-      <summary>来源与边界说明</summary>
-      <div class="disclosure-body">
-        <p>官方规格仅在来源页面明确披露时录入；缺失值显示“未获取”，不以抓取日期代替发布时间，也不以商品页推断规格。</p>
-        <p>新品雷达只展示新闻、厂商预热与官宣线索，传闻不等于规格或发布日期。没有公开时间时显示“官方未公布”，不从抓取日期推断。</p>
-        <p>京东、淘宝仅提供搜索购买入口，价格保留为空。安兔兔、DXOMARK、SOCPK、极客湾只提供第三方原页入口；第三方分数不同口径，不与官方规格或 AI 模型榜混合评分。</p>
-        <p>核验日期：${escapeHtml(fullTime(hardware.observedAt))}。目录版本：${escapeHtml(hardware.version ?? "未提供")}。</p>
-      </div>
-    </details>
-  `;
-}
-
-function phoneCatalogTemplate(hardware) {
-  const products = (hardware.products || []).filter(product => product.kind === "phone");
-  if (!products.length) return deviceSectionEmpty("暂无手机资料");
-  return `
-    <section class="panel hardware-panel" aria-label="手机规格目录">
-      <div class="panel-head">
-        <div>
-          <h2>手机</h2>
-          <p class="panel-sub">展开行查看全部已核验参数；入口与价格不作为规格证据。</p>
-        </div>
-        <span class="panel-count">${products.length} 款</span>
-      </div>
-      <div class="hardware-table-scroll">
-        <table class="hardware-table phone-hardware-table">
-          <thead>
-            <tr>
-              <th>品牌 / 型号</th><th>SoC</th><th>屏幕</th><th>重量</th><th>电池</th><th>充电</th><th>核验状态</th><th>官方与购买</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${products.map(product => phoneHardwareRow(product, hardware)).join("")}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  `;
-}
-
-function phoneHardwareRow(product, hardware) {
-  const specs = hardware.resolvedSpecsByProduct?.[product.slug] || {};
-  const officialCount = Object.values(specs).filter(item => item.status === "verified").length;
-  const conflictCount = Object.values(specs).filter(item => item.status === "conflicted").length;
-  const display = [
-    hardwareSpecText(specs.display_size),
-    hardwareSpecText(specs.resolution),
-    hardwareSpecText(specs.display_type),
-    hardwareSpecText(specs.refresh_rate),
-  ].filter(value => value !== "未获取");
-  const battery = specs.battery?.value != null
-    ? hardwareSpecText(specs.battery)
-    : specs.battery_life?.value != null
-      ? `${shortHardwareLabel(specs.battery_life.label)}续航 ${hardwareSpecText(specs.battery_life)}`
-      : hardwareSpecText(specs.battery);
-  const charging = [
-    specs.charging_power?.value != null
-      ? `${shortHardwareLabel(specs.charging_power.label || "充电")} ${hardwareSpecText(specs.charging_power)}`
-      : "",
-    specs.wireless_charging?.value != null
-      ? `${shortHardwareLabel(specs.wireless_charging.label || "无线充电")} ${hardwareSpecText(specs.wireless_charging)}`
-      : "",
-  ].filter(Boolean);
-  const offers = (hardware.offersByProduct?.[product.slug] || [])
-    .filter(offer => offer && Number.isFinite(offer.price) === false);
-  const official = hardwareLink(product.source_url, "官方规格");
-  const jd = offers.find(offer => offer.channel_id === "jd" || offer.channel === "京东");
-  const taobao = offers.find(offer => offer.channel_id === "taobao" || offer.channel === "淘宝");
-  return `
-    <tr class="hardware-product-row ${conflictCount ? "is-conflicted" : "is-verified"}">
-      <td class="hardware-product-cell">
-        <span class="hardware-brand"><span class="hardware-brand-mark">${escapeHtml(hardwareBrandInitial(product.brand))}</span>${escapeHtml(product.brand || "品牌未提供")}</span>
-        <strong>${escapeHtml(product.display_name || product.slug)}</strong>
-        <small>${escapeHtml(product.model_code || "型号代码未获取")}</small>
-      </td>
-      <td>${escapeHtml(hardwareSpecText(specs.soc))}</td>
-      <td>${display.length ? display.map(value => `<span class="hardware-stack-line">${escapeHtml(value)}</span>`).join("") : escapeHtml("未获取")}</td>
-      <td class="num">${escapeHtml(hardwareSpecText(specs.weight))}</td>
-      <td class="num">${escapeHtml(battery)}</td>
-      <td>${charging.length ? charging.map(value => `<span class="hardware-stack-line">${escapeHtml(value)}</span>`).join("") : escapeHtml("未获取")}</td>
-      <td>
-        <span class="hardware-verification ${conflictCount ? "is-conflicted" : "is-verified"}">${conflictCount ? "存在冲突" : "官方核验"}</span>
-        <small class="hardware-count">${officialCount} 项主值 · ${conflictCount} 项冲突</small>
-      </td>
-      <td>
-        <div class="hardware-link-list">
-          ${official || ""}
-          ${hardwareOfferLink(jd, "京东")}
-          ${hardwareOfferLink(taobao, "淘宝")}
-        </div>
-      </td>
-    </tr>
-    <tr class="hardware-detail-row">
-      <td colspan="8">
-        <details class="hardware-row-details">
-          <summary>全部规格与来源 · ${escapeHtml(product.display_name || product.slug)}</summary>
-          ${hardwareSpecDetails(specs, product)}
-        </details>
-      </td>
-    </tr>
-  `;
-}
-
-function chipCatalogTemplate(hardware) {
-  const products = (hardware.products || []).filter(product => product.kind === "chip");
-  if (!products.length) return deviceSectionEmpty("暂无芯片资料");
-  const phones = (hardware.products || []).filter(product => product.kind === "phone");
-  const thirdPartySources = hardwareThirdPartySources(hardware, ["antutu", "socpk", "geekerwan"]);
-  return `
-    <section class="panel hardware-panel" aria-label="芯片规格目录">
-      <div class="panel-head">
-        <div>
-          <h2>芯片</h2>
-          <p class="panel-sub">芯片参数来自厂商页面；第三方入口不改写官方主值。</p>
-        </div>
-        <span class="panel-count">${products.length} 颗</span>
-      </div>
-      <div class="hardware-table-scroll">
-        <table class="hardware-table chip-hardware-table">
-          <thead>
-            <tr>
-              <th>厂商 / 芯片</th><th>制程</th><th>CPU</th><th>GPU</th><th>NPU</th><th>最高频率</th><th>搭载设备</th><th>来源</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${products.map(product => chipHardwareRow(product, hardware, phones, thirdPartySources)).join("")}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  `;
-}
-
-function chipHardwareRow(product, hardware, phones, thirdPartySources) {
-  const specs = hardware.resolvedSpecsByProduct?.[product.slug] || {};
-  const carriers = phones.filter(phone => phone.soc_slug === product.slug);
-  const conflictCount = Object.values(specs).filter(item => item.status === "conflicted").length;
-  return `
-    <tr class="hardware-product-row ${conflictCount ? "is-conflicted" : "is-verified"}">
-      <td class="hardware-product-cell">
-        <span class="hardware-brand"><span class="hardware-brand-mark is-chip">${escapeHtml(hardwareBrandInitial(product.brand))}</span>${escapeHtml(product.brand || "厂商未提供")}</span>
-        <strong>${escapeHtml(product.display_name || product.slug)}</strong>
-        <small>${escapeHtml(product.model_code || "型号代码未获取")}</small>
-      </td>
-      <td>${escapeHtml(hardwareSpecText(specs.process))}</td>
-      <td>${escapeHtml([hardwareSpecText(specs.cpu_name), hardwareSpecText(specs.cpu_cores)].filter(value => value !== "未获取").join(" · ") || "未获取")}</td>
-      <td>${escapeHtml(hardwareSpecText(specs.gpu))}</td>
-      <td>${escapeHtml(hardwareSpecText(specs.npu || specs.neural_cores))}</td>
-      <td class="num">${escapeHtml(hardwareSpecText(specs.cpu_clock))}</td>
-      <td>${carriers.length ? carriers.map(phone => `<span class="hardware-stack-line">${escapeHtml(phone.display_name || phone.slug)}</span>`).join("") : escapeHtml("未关联")}</td>
-      <td>
-        <div class="hardware-link-list">
-          ${hardwareLink(product.source_url, "官方") || ""}
-          ${thirdPartySources.map(source => hardwareLink(source.url, shortHardwareSourceName(source))).join("")}
-        </div>
-        ${conflictCount ? `<small class="hardware-count is-conflicted">${conflictCount} 项冲突</small>` : ""}
-      </td>
-    </tr>
-    <tr class="hardware-detail-row">
-      <td colspan="8">
-        <details class="hardware-row-details">
-          <summary>全部规格与来源 · ${escapeHtml(product.display_name || product.slug)}</summary>
-          ${hardwareSpecDetails(specs, product)}
-        </details>
-      </td>
-    </tr>
-  `;
-}
-
-function hardwareReviewTemplate(hardware) {
-  const reviews = collectHardwareReviews(hardware);
-  const sourceRows = reviews.length
-    ? reviews
-    : hardwareThirdPartySources(hardware, ["antutu", "dxomark", "socpk", "geekerwan"])
-      .filter(source => safeHardwareUrl(source.url))
-      .map(hardwareReviewFromSource);
-  if (!sourceRows.length) return deviceSectionEmpty("暂无第三方评测入口");
-  return `
-    <section class="panel hardware-panel" aria-label="第三方评测与排行榜入口">
-      <div class="panel-head">
-        <div>
-          <h2>第三方评测</h2>
-          <p class="panel-sub">只保留来源入口和核验日期，不镜像名次、分数或受限制数据。</p>
-        </div>
-        <span class="panel-count">${sourceRows.length} 个入口</span>
-      </div>
-      <div class="hardware-table-scroll">
-        <table class="hardware-table review-hardware-table">
-          <thead>
-            <tr><th>来源</th><th>标题 / 资料</th><th>类型</th><th>核验日期</th><th>采集模式</th><th>原页入口</th></tr>
-          </thead>
-          <tbody>
-            ${sourceRows.map(review => {
-              const source = hardwareSource(hardware, review.source_id);
-              return `
-                <tr>
-                  <td><strong>${escapeHtml(source?.name || review.source_id || "来源未提供")}</strong></td>
-                  <td>
-                    <span class="hardware-review-title">${escapeHtml(review.title || source?.name || "第三方入口")}</span>
-                    ${review.methodology || review.note ? `<small>${escapeHtml(review.methodology || review.note)}</small>` : ""}
-                  </td>
-                  <td>${escapeHtml(hardwareSourceKind(source?.kind))}</td>
-                  <td class="num">${escapeHtml(formatDate(review.observed_at))}</td>
-                  <td><span class="collection-mode">${escapeHtml(review.collection_mode === "curated" ? "人工核验" : "仅链接，未自动采集")}</span></td>
-                  <td>${hardwareLink(review.url || source?.url, "打开原页") || "<span class=\"muted\">链接未提供</span>"}</td>
-                </tr>
-              `;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    </section>
-    <section class="hardware-note-band">
-      <strong>第三方仅参考</strong>
-      <span>安兔兔、DXOMARK、SOCPK、极客湾的测试协议和版本可能随时间变化；不同榜单之间不可直接混比。</span>
-    </section>
-  `;
-}
-
-const UPCOMING_EVIDENCE = {
-  rumor: { label: "传闻", className: "is-rumor", rank: 0 },
-  reported: { label: "媒体报道", className: "is-reported", rank: 1 },
-  teased: { label: "官方预热", className: "is-teased", rank: 2 },
-  announced: { label: "官方已官宣", className: "is-announced", rank: 3 },
-};
-
-function upcomingRadarTemplate(hardware) {
-  const upcoming = hardware.upcomingSignals || {};
-  const signals = (Array.isArray(upcoming.signals) ? upcoming.signals : [])
-    .filter(signal => signal && typeof signal === "object" && safeHardwareUrl(signal.url))
-    .sort((left, right) =>
-      String(right.publishedAt || "").localeCompare(String(left.publishedAt || ""))
-    );
-  const sources = Array.isArray(upcoming.sources) ? upcoming.sources : [];
-  const status = upcomingStatusMeta(upcoming.status);
-  const evidenceCounts = Object.keys(UPCOMING_EVIDENCE).reduce((result, key) => {
-    result[key] = signals.filter(signal => signal.evidenceLevel === key).length;
-    return result;
-  }, {});
-  const healthySources = sources.filter(source => source.status === "ok").length;
-  const sourceHealth = upcomingSourceHealthTemplate(sources);
-
-  if (!signals.length) {
-    return `
-      <section class="upcoming-radar-shell">
-        <div class="upcoming-radar-head">
-          <div>
-            <span class="radar-eyebrow">LAUNCH SIGNALS</span>
-            <h2>新品雷达</h2>
-            <p>只收录仍处有效期、且能回到原始报道的手机与芯片线索。</p>
-          </div>
-          <span class="radar-health ${status.tone}"><i aria-hidden="true"></i>${escapeHtml(status.label)}</span>
-        </div>
-        <div class="radar-empty-state">
-          <strong>当前没有通过时效与型号校验的在途线索</strong>
-          <p>这不代表没有新品，只表示最近公开来源中暂无足够明确的手机或芯片消息。官方参数不会用新闻补齐。</p>
-        </div>
-        ${sourceHealth}
-      </section>
-    `;
-  }
-
-  return `
-    <section class="upcoming-radar-shell" aria-label="新品雷达">
-      <div class="upcoming-radar-head">
-        <div>
-          <span class="radar-eyebrow">LAUNCH SIGNALS</span>
-          <h2>新品雷达</h2>
-          <p>线索保留来源与证据等级；预期窗口只复述原文，不推测发布日期。</p>
-        </div>
-        <span class="radar-health ${status.tone}"><i aria-hidden="true"></i>${escapeHtml(status.label)}</span>
-      </div>
-      <div class="radar-evidence-strip" aria-label="线索证据分布">
-        <span class="is-rumor"><b>${formatNumber(evidenceCounts.rumor)}</b> 传闻</span>
-        <span class="is-reported"><b>${formatNumber(evidenceCounts.reported)}</b> 媒体报道</span>
-        <span class="is-teased"><b>${formatNumber(evidenceCounts.teased)}</b> 官方预热</span>
-        <span class="is-announced"><b>${formatNumber(evidenceCounts.announced)}</b> 官方官宣</span>
-        <span class="radar-source-count">${formatNumber(healthySources)}/${formatNumber(sources.length)} 来源正常</span>
-      </div>
-      <div class="upcoming-signal-grid">
-        ${signals.map(signal => upcomingSignalCard(signal)).join("")}
-      </div>
-      ${sourceHealth}
-      <div class="radar-boundary-note">
-        <strong>证据边界</strong>
-        <span>传闻、媒体报道、官方预热和官宣分开显示。页面上没有公开的价格、参数或发布日期时，不根据传闻补齐。</span>
-      </div>
-    </section>
-  `;
-}
-
-function upcomingSignalCard(signal) {
-  const evidence = UPCOMING_EVIDENCE[signal.evidenceLevel] || {
-    label: "待核验",
-    className: "is-reported",
-    rank: 0,
-  };
-  const sourceUrl = safeHardwareUrl(signal.sourceUrl);
-  const signalUrl = safeHardwareUrl(signal.url);
-  const product = [signal.brand, signal.productHint]
-    .filter((value, index, values) =>
-      value && values.indexOf(value) === index
-    )
-    .join(" · ");
-  const freshness = upcomingFreshnessLabel(signal.freshness);
-  const age = upcomingAgeLabel(signal.publishedAt);
-  const sourceLinkMarkup = sourceUrl
-    ? `<a class="signal-source-link" href="${escapeAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(signal.sourceName || signal.sourceId || "来源")} ↗</a>`
-    : `<span>${escapeHtml(signal.sourceName || signal.sourceId || "来源未标注")}</span>`;
-  return `
-    <article class="upcoming-signal-card ${evidence.className}${signal.freshness === "stale" ? " is-stale" : ""}">
-      <div class="signal-card-head">
-        <span class="evidence-badge ${evidence.className}"><i aria-hidden="true"></i>${escapeHtml(evidence.label)}</span>
-        <span>${escapeHtml(age)}</span>
-      </div>
-      <div class="signal-product-line">
-        <span>${escapeHtml(upcomingCategoryLabel(signal.category))}</span>
-        <strong>${escapeHtml(product || "产品型号待确认")}</strong>
-      </div>
-      <h3>
-        <a href="${escapeAttr(signalUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(signal.title || "未提供标题")}</a>
-      </h3>
-      <dl class="signal-facts">
-        <div>
-          <dt>公开窗口</dt>
-          <dd>${signal.expectedWindow ? escapeHtml(signal.expectedWindow) : "官方未公布"}</dd>
-        </div>
-        <div>
-          <dt>来源</dt>
-          <dd>${sourceLinkMarkup}</dd>
-        </div>
-      </dl>
-      <div class="signal-card-foot">
-        <span>${escapeHtml(upcomingTierLabel(signal.sourceTier))}</span>
-        <span class="freshness-chip">${escapeHtml(freshness)}</span>
-      </div>
-    </article>
-  `;
-}
-
-function upcomingSourceHealthTemplate(sources) {
-  if (!sources.length) return "";
-  return `
-    <div class="radar-source-health" aria-label="新品来源状态">
-      <span class="radar-source-title">来源状态</span>
-      ${sources.map(source => {
-        const ok = source.status === "ok";
-        const safe = safeHardwareUrl(source.url);
-        const name = escapeHtml(source.name || source.id || "来源");
-        const itemCount = Number.isFinite(Number(source.itemCount)) ? Number(source.itemCount) : 0;
-        return `
-          <span class="radar-source ${ok ? "is-ok" : "is-error"}">
-            <i aria-hidden="true"></i>
-            ${safe ? `<a href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${name}</a>` : name}
-            <small>${ok ? `${formatNumber(itemCount)} 条` : escapeHtml(source.error || "暂不可用")}</small>
-          </span>
-        `;
-      }).join("")}
-    </div>
-  `;
-}
-
-function upcomingStatusMeta(status) {
-  const labels = {
-    live: { label: "雷达在线", tone: "is-live" },
-    degraded: { label: "部分来源降级", tone: "is-degraded" },
-    stale: { label: "显示缓存线索", tone: "is-stale" },
-    empty: { label: "暂无在途线索", tone: "is-idle" },
-    unavailable: { label: "来源暂不可用", tone: "is-error" },
-  };
-  return labels[status] || { label: "状态待确认", tone: "is-idle" };
-}
-
-function upcomingEvidenceRank(level) {
-  return UPCOMING_EVIDENCE[level]?.rank ?? -1;
-}
-
-function upcomingCategoryLabel(category) {
-  return category === "chip" ? "芯片" : category === "phone" ? "手机" : "移动设备";
-}
-
-function upcomingTierLabel(tier) {
-  return tier === "S0" ? "厂商官方" : tier === "S2" ? "专业媒体" : "公开来源";
-}
-
-function upcomingFreshnessLabel(freshness) {
-  const labels = {
-    new: "新线索",
-    recent: "近期线索",
-    aging: "线索渐旧",
-    stale: "缓存线索",
-  };
-  return labels[freshness] || "时效待确认";
-}
-
-function upcomingAgeLabel(value) {
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) return "发布时间未提供";
-  const hours = Math.max(0, Math.floor((Date.now() - timestamp) / 3_600_000));
-  if (hours < 1) return "刚刚更新";
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  return days === 1 ? "1 天前" : `${days} 天前`;
-}
-
-function hardwareBrandInitial(value) {
-  const normalized = String(value || "?").trim();
-  return normalized ? Array.from(normalized)[0] : "?";
-}
-
-function hardwareSpecDetails(specs, product) {
-  const entries = Object.entries(specs || {}).sort((left, right) => {
-    const a = HARDWARE_FIELD_ORDER.indexOf(left[0]);
-    const b = HARDWARE_FIELD_ORDER.indexOf(right[0]);
-    return (a < 0 ? 999 : a) - (b < 0 ? 999 : b);
-  });
-  if (!entries.length) return `<p class="muted">暂无可展示的已核验参数。</p>`;
-  return `
-    <dl class="hardware-spec-grid">
-      ${entries.map(([fieldKey, spec]) => {
-        const label = spec.label || fieldKey;
-        const value = hardwareSpecText(spec);
-        const source = hardwareLink(spec.source_url, "来源");
-        const conflictClaims = spec.status === "conflicted"
-          ? hardwareConflictClaimList(spec.claims)
-          : "";
-        return `
-          <div class="hardware-spec-item ${spec.status === "conflicted" ? "is-conflicted" : ""}">
-            <dt>${escapeHtml(label)}</dt>
-            <dd>${escapeHtml(value)}</dd>
-            <small><span>${escapeHtml(HARDWARE_STATUS_LABELS[spec.status] || "状态未提供")}</span>${source || ""}</small>
-            ${conflictClaims}
-            ${spec.observed_at ? `<small class="hardware-observed">核验 ${escapeHtml(formatDate(spec.observed_at))}</small>` : ""}
-          </div>
-        `;
-      }).join("")}
-    </dl>
-    <p class="hardware-detail-source">${hardwareLink(product.source_url, "查看该产品官方规格") || "官方来源链接未提供"} · 缺失参数不补零，不根据零售页推断。</p>
-  `;
-}
-
-function hardwareSpecText(spec) {
-  if (spec?.status === "conflicted") return "冲突，主值暂不采用";
-  if (!spec || spec.value == null || spec.value === "") {
-    return "未获取";
-  }
-  const value = String(spec.value);
-  if (!spec.unit) return value;
-  return value.includes(spec.unit) ? value : `${value} ${spec.unit}`;
-}
-
-function shortHardwareLabel(label) {
-  const text = String(label || "");
-  if (text.includes("无线")) return "无线";
-  if (text.includes("适配器") || text.includes("测试条件")) return "适配器条件";
-  if (text.includes("视频")) return "视频";
-  return "有线";
-}
-
-function hardwareConflictClaimList(claims) {
-  const rows = (Array.isArray(claims) ? claims : [])
-    .filter(claim => claim && claim.value != null && claim.value !== "")
-    .map(claim => {
-      const value = hardwareSpecText({ ...claim, status: claim.status || "verified" });
-      const source = hardwareLink(claim.source_url, claim.source_id || "来源");
-      return `<li><span>${escapeHtml(value)}</span><small>${source || "来源链接未提供"}</small></li>`;
-    });
-  return rows.length
-    ? `<ul class="hardware-conflict-list">${rows.join("")}</ul>`
-    : "";
-}
-
-function hardwareLink(value, label) {
-  const safe = safeHardwareUrl(value);
-  return safe
-    ? `<a class="hardware-link" href="${escapeAttr(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)} ↗</a>`
-    : "";
-}
-
-function hardwareOfferLink(offer, fallbackLabel) {
-  if (!offer || offer.price != null) return "";
-  return hardwareLink(offer.url, offer.channel || fallbackLabel);
-}
-
-function safeHardwareUrl(value) {
-  try {
-    const url = new URL(String(value || ""));
-    return url.protocol === "https:" && url.username === "" && url.password === "" ? url.href : "";
-  } catch {
-    return "";
-  }
-}
-
-function hardwareSource(hardware, sourceId) {
-  return (hardware.sources || []).find(source => source.id === sourceId) || null;
-}
-
-function hardwareThirdPartySources(hardware, sourceIds) {
-  return (hardware.sources || []).filter(source =>
-    sourceIds.includes(source.id)
-    && source.collection_mode === "link_only"
-  );
-}
-
-function collectHardwareReviews(hardware) {
-  const flat = Array.isArray(hardware.reviews) ? hardware.reviews : [];
-  const nested = Object.values(hardware.reviewsByProduct || {})
-    .flatMap(value => Array.isArray(value) ? value : []);
-  const reviews = [...flat, ...nested].filter(review =>
-    review && typeof review === "object" && !Array.isArray(review)
-  );
-  const unique = new Map();
-  let anonymousIndex = 0;
-  for (const review of reviews) {
-    const id = String(review.id || "").trim();
-    const key = id
-      ? `id:${id}`
-      : `anonymous:${review.source_id || ""}|${review.title || ""}|${review.url || ""}|${anonymousIndex++}`;
-    if (!unique.has(key)) unique.set(key, review);
-  }
-  return [...unique.values()]
-    .filter(review => safeHardwareUrl(review.url))
-    .sort((left, right) =>
-      String(right.observed_at || "").localeCompare(String(left.observed_at || ""))
-      || String(left.title || "").localeCompare(String(right.title || ""), "zh-CN")
-    );
-}
-
-function hardwareReviewFromSource(source) {
-  return {
-    id: `source-${source.id}`,
-    source_id: source.id,
-    title: source.name || "第三方入口",
-    url: source.url,
-    observed_at: null,
-    collection_mode: source.collection_mode || "link_only",
-    methodology: source.note || "",
-  };
-}
-
-function hardwareSourceKind(kind) {
-  const labels = {
-    independent_benchmark: "独立性能榜",
-    independent_review: "独立评测",
-    independent_database: "芯片资料库",
-    manufacturer: "厂商官方",
-    chipset_manufacturer: "芯片厂商",
-    retail: "零售渠道",
-  };
-  return labels[kind] || kind || "来源类型未提供";
-}
-
-function shortHardwareSourceName(source) {
-  return source.id === "geekerwan" ? "极客湾" : source.id === "socpk" ? "SOCPK" : source.id === "antutu" ? "安兔兔" : source.name;
-}
-
-function deviceSectionEmpty(message) {
-  return `<section class="panel device-empty"><div class="empty-state">${escapeHtml(message)}</div></section>`;
-}
-
-function bindDevices() {
-  document.querySelectorAll("[data-device-section]").forEach(node => {
-    node.addEventListener("click", () => {
-      state.deviceSection = node.dataset.deviceSection;
-      render();
-      requestAnimationFrame(() => {
-        const tabs = document.querySelector(".device-tabs");
-        if (!tabs) return;
-        const headerHeight = document.querySelector(".app-topbar")?.getBoundingClientRect().height || 0;
-        const tabsTop = tabs.getBoundingClientRect().top + window.scrollY;
-        const target = Math.max(0, tabsTop - headerHeight - 8);
-        if (window.scrollY > target) {
-          window.scrollTo({ top: target, behavior: "instant" });
-        }
-      });
-    });
-  });
-}
 
 function bindLeaderboard() {
   const searchInput = document.getElementById("search-input");
@@ -2910,8 +2212,8 @@ function bindLeaderboard() {
 }
 
 function keepActiveDimensionVisible() {
-  document.querySelectorAll?.(".dimension-tabs, .dimension-nav, .rail-board-list, .device-tabs")?.forEach((strip) => {
-    const node = strip.querySelector(".chip.active, [data-dimension].active, [data-board].active, [data-device-section].active");
+  document.querySelectorAll?.(".dimension-tabs, .dimension-nav, .rail-board-list")?.forEach((strip) => {
+    const node = strip.querySelector(".chip.active, [data-dimension].active, [data-board].active");
     if (!node) return;
     const itemRect = node.getBoundingClientRect();
     const stripRect = strip.getBoundingClientRect();
@@ -3156,7 +2458,7 @@ function detailTemplate({ model, scores }) {
   const radarScores = selectRadarScores(scores);
   const related = sameVendorModels(model, [...Object.values(state.snapshot.models), ...Object.values(state.snapshot.entriesByBoard).flat().map(entry => ({...mergeModelMetadata(entry, state.snapshot.models[entry.slug]), slug:entry.slug}))]);
   const stat = (label, value) => `<div class="detail-spec"><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`;
-  const specs = [["上下文", textMetadata(model.contextWindow)], ["参数量", parameterLabel(model.paramsB)], ["许可", textMetadata(model.license)], ["发布日期", detailDate(model.releaseDate)]];
+  const specs = [["上下文", textMetadata(model.contextWindow)], ["参数量", parameterLabel(model.paramsB)], ["许可", textMetadata(model.license)], ["发布日期", releaseDateLabel(model.releaseDate)]];
   const known = specs.filter(([,value]) => value !== "未获取");
   const missing = specs.filter(([,value]) => value === "未获取");
   const valueText = score => Number.isFinite(score.score) ? `${score.score}${score.unit ? ` ${score.unit}` : ""}` : "成绩未获取";
@@ -3348,8 +2650,13 @@ function boardsForDimension(dimension) {
     .filter((board) => board.dimension === dimension
       && (!state.sourceId || (board.sourceId || board.source?.id || "") === state.sourceId))
     .sort((a, b) => Number(!!a.historical) - Number(!!b.historical)
+      || primaryBoardOrder(a.slug) - primaryBoardOrder(b.slug)
       || String(a.name || "").localeCompare(String(b.name || ""), "zh-CN")
       || String(a.slug || "").localeCompare(String(b.slug || ""), "zh-CN"));
+}
+
+function primaryBoardOrder(slug) {
+  return ["overall", "coding", "agent", "value", "speed"].indexOf(slug) + 1 || 999;
 }
 
 function sourceOptions(boards) {
@@ -3446,6 +2753,11 @@ function formatPrice(price) {
 function formatDate(value) {
   if (!value) return "—";
   return String(value).slice(0, 10);
+}
+
+function releaseDateLabel(value) {
+  const text = String(value || "").trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(text) ? `发布 ${text.slice(0, 10)}` : "发布日期待核实";
 }
 
 function formatNumber(value) {

@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI 排行榜 · 模型情报与设备指南</title>
-  <meta name="description" content="跨源查看 AI 模型能力、价格、使用趋势与移动设备资料，保留每个榜单自己的评测口径。">
+  <title>AI 排行榜 · 模型能力、价格与趋势</title>
+  <meta name="description" content="跨源查看 AI 模型能力、价格、使用趋势与评测口径，查看每条模型的可追溯发布日期。">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#0d2320">
-  <meta property="og:title" content="AI 排行榜 · 模型情报与设备指南">
-  <meta property="og:description" content="跨源查看 AI 模型能力、价格、使用趋势与移动设备资料，保留每个榜单自己的评测口径。">
+  <meta property="og:title" content="AI 排行榜 · 模型能力、价格与趋势">
+  <meta property="og:description" content="跨源查看 AI 模型能力、价格、使用趋势与评测口径，查看每条模型的可追溯发布日期。">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -60,22 +60,17 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg>
             <span><strong>趋势</strong><small>热度与动态</small></span>
           </a>
-          <a href="#/devices" data-view="devices" title="移动设备与芯片资料">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 6h3"/><path d="M11 18.5h2"/></svg>
-            <span><strong>设备</strong><small>手机与芯片</small></span>
+          <a href="#/compare" data-view="compare" title="横向对比 AI 模型">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11"/><path d="m12 4 3 3-3 3"/><path d="M20 17H9"/><path d="m12 14-3 3 3 3"/></svg>
+            <span><strong>对比</strong><small>能力与价格</small></span>
           </a>
         </nav>
 
-        <p class="nav-section-label nav-section-secondary">工具</p>
-        <nav class="tool-nav" aria-label="分析工具">
+        <p class="nav-section-label nav-section-secondary">资料</p>
+        <nav class="tool-nav" aria-label="榜单资料">
           <a href="#/sources" data-view="sources" title="评价视角与榜单指南">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
             <span>评价视角</span>
-          </a>
-          <a href="#/compare" data-view="compare" title="对比已选择的模型">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="7" height="14" rx="1"/><rect x="14" y="5" width="7" height="14" rx="1"/></svg>
-            <span>模型对比</span>
-            <b class="nav-count" id="sidebar-compare-count">0</b>
           </a>
         </nav>
       </div>
@@ -153,9 +148,9 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg>
       <span>趋势</span>
     </a>
-    <a href="#/devices" data-view="devices">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 6h3"/><path d="M11 18.5h2"/></svg>
-      <span>设备</span>
+    <a href="#/compare" data-view="compare">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11"/><path d="m12 4 3 3-3 3"/><path d="M20 17H9"/><path d="m12 14-3 3 3 3"/></svg>
+      <span>对比</span>
     </a>
   </nav>
 

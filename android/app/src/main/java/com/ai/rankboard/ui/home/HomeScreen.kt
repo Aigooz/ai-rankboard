@@ -1012,7 +1012,7 @@ private fun RecentModelChip(entry: EntryDto, onClick: () -> Unit) {
                 )
                 Text(
                     text = listOfNotNull(
-                        entry.releaseDate?.take(10),
+                        releaseDateLabel(entry.releaseDate),
                         entry.score?.let { String.format(Locale.US, "%.1f", it) },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
@@ -1072,6 +1072,13 @@ private fun TopModelCard(
                 maxLines = 1,
                 minLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = releaseDateLabel(entry.releaseDate),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
                 textAlign = TextAlign.Center,
             )
             Text(
@@ -1384,14 +1391,12 @@ private fun ModelRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    entry.releaseDate?.take(10)?.takeIf { it.isNotBlank() }?.let { releaseDate ->
-                        Text(
-                            text = releaseDate,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = releaseDateLabel(entry.releaseDate),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
             Spacer(Modifier.width(4.dp))

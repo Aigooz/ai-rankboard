@@ -3,7 +3,11 @@ import tempfile
 from pathlib import Path
 
 from app import db
-from app.model_identity import audit_model_identity, canonical_slug
+from app.model_identity import (
+    audit_model_identity,
+    canonical_slug,
+    inherit_release_dates,
+)
 from app.snapshot import identity_audit
 
 
@@ -41,6 +45,59 @@ class ModelIdentityTests(unittest.TestCase):
         self.assertEqual(canonical_slug("Qwen 4"), "qwen4")
         self.assertEqual(canonical_slug("Qwen4"), "qwen4")
         self.assertEqual(canonical_slug("Qwen-14B-Chat"), "qwen-14b-chat")
+
+    def test_release_date_inherits_for_explicit_reasoning_configuration(self) -> None:
+        models = {
+            "qwen4-max": {
+                "display_name": "Qwen4 Max",
+                "release_date": "2026-11-16",
+                "release_date_source_url": "https://example.com/qwen4-max",
+            },
+            "qwen4-max-xhigh": {
+                "display_name": "Qwen4-Max (xHigh)",
+                "release_date": None,
+            },
+        }
+
+        inherited = inherit_release_dates(models)
+
+        self.assertEqual(inherited["qwen4-max-xhigh"]["release_date"], "2026-11-16")
+        self.assertEqual(
+            inherited["qwen4-max-xhigh"]["source_url"],
+            "https://example.com/qwen4-max",
+        )
+
+    def test_release_date_is_not_inherited_from_conflicting_evidence(self) -> None:
+        models = {
+            "qwen4-max": {
+                "display_name": "Qwen4 Max",
+                "release_date": "2026-11-16",
+            },
+            "qwen4-max-legacy": {
+                "display_name": "Qwen4 Max",
+                "release_date": "2026-10-01",
+            },
+            "qwen4-max-xhigh": {
+                "display_name": "Qwen4-Max (xHigh)",
+                "release_date": None,
+            },
+        }
+
+        self.assertNotIn("qwen4-max-xhigh", inherit_release_dates(models))
+
+    def test_release_date_is_not_inherited_without_configuration_suffix(self) -> None:
+        models = {
+            "qwen4-max": {
+                "display_name": "Qwen4 Max",
+                "release_date": "2026-11-16",
+            },
+            "qwen4-max-v2": {
+                "display_name": "Qwen4 Max V2",
+                "release_date": None,
+            },
+        }
+
+        self.assertNotIn("qwen4-max-v2", inherit_release_dates(models))
 
     def test_upstream_collision_across_slugs_blocks_publication(self) -> None:
         audit = audit_model_identity([

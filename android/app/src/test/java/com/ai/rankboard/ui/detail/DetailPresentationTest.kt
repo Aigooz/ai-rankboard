@@ -123,7 +123,7 @@ class DetailPresentationTest {
         assertNull(recent.first { it.slug == "metadata" }.score)
     }
 
-    @Test fun recentModelsUseFirstSeenWhenReleaseDateIsUnknown() {
+    @Test fun recentModelsDoNotUseFirstSeenAsReleaseDate() {
         val firstSeen = java.time.LocalDate.now().minusDays(2).atStartOfDay().toString()
         val local = LocalSnapshotDataSource(Snapshot(
             models = mapOf(
@@ -136,8 +136,6 @@ class DetailPresentationTest {
         ))
 
         val recent = local.recentlyReleasedModels(days = 30)
-        assertEquals(listOf("discovered"), recent.map { it.slug })
-        assertEquals(firstSeen, recent.single().firstSeenAt)
-        assertNull(recent.single().releaseDate)
+        assertEquals(emptyList<String>(), recent.map { it.slug })
     }
 }

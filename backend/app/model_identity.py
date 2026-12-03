@@ -2,11 +2,17 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from datetime import date
 import re
 
 
 SOURCE_SUFFIX = re.compile(
     r"\s*\[(?:livebench(?:\s+\d+(?:\.\d+)?)?)\]\s*$",
+    re.I,
+)
+RELEASE_CONFIGURATION_SUFFIX = re.compile(
+    r"\s+\((?:xhigh|high|medium|low|max|non-reasoning|reasoning)"
+    r"(?:\s+with\s+fallback)?\)\s*$",
     re.I,
 )
 
@@ -124,6 +130,64 @@ def canonical_model_slug(display_name: str, source_slug: str) -> str:
     source_value = strip_source_suffix(str(source_slug or "")).lower()
     source_value = source_value.replace(".", "-")
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", source_value).strip("-")
+
+
+def release_lineage_slug(display_name: str) -> str:
+    """Map an evaluation configuration to its base model for date lookup only."""
+    cleaned = _clean_name(display_name)
+    base_name = RELEASE_CONFIGURATION_SUFFIX.sub("", cleaned).strip()
+    return canonical_slug(base_name)
+
+
+def inherit_release_dates(models: Mapping[str, Mapping]) -> dict[str, dict[str, str]]:
+    """Safely inherit a base model's release date for evaluation configurations.
+
+    Only explicit parenthetical evaluation configurations are eligible. A date
+    is inherited when every dated base model for that lineage agrees on one
+    canonical day. Conflicting or missing evidence is left unresolved.
+    """
+    evidence_by_lineage: dict[str, list[Mapping]] = defaultdict(list)
+    for model in models.values():
+        release_date = str(model.get("release_date") or "").strip()
+        try:
+            if date.fromisoformat(release_date).isoformat() != release_date:
+                continue
+        except ValueError:
+            continue
+        lineage = release_lineage_slug(str(model.get("display_name") or ""))
+        if lineage:
+            evidence_by_lineage[lineage].append(model)
+
+    result: dict[str, dict[str, str]] = {}
+    for slug, model in models.items():
+        if str(model.get("release_date") or "").strip():
+            continue
+        display_name = str(model.get("display_name") or "")
+        lineage = release_lineage_slug(display_name)
+        if not lineage or lineage == canonical_slug(display_name):
+            continue
+        candidates = evidence_by_lineage.get(lineage, [])
+        dates = {
+            str(candidate.get("release_date") or "").strip()
+            for candidate in candidates
+        }
+        if len(dates) != 1:
+            continue
+        release_date = next(iter(dates))
+        preferred = next(
+            (
+                candidate
+                for candidate in candidates
+                if canonical_slug(str(candidate.get("display_name") or "")) == lineage
+            ),
+            candidates[0],
+        )
+        source_url = str(preferred.get("release_date_source_url") or "").strip()
+        result[slug] = {
+            "release_date": release_date,
+            "source_url": source_url,
+        }
+    return result
 
 
 def normalize_upstream_id(value: str) -> str:

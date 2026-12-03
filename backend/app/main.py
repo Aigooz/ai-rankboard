@@ -15,9 +15,7 @@ from .config import (
     FETCH_INTERVAL_HOURS,
 )
 from .db import get_conn, init_db, now_iso
-from .hardware_catalog import build_hardware_snapshot
 from .service import RefreshBusyError, refresh_all
-from .upcoming_products import build_upcoming_snapshot
 
 logging.basicConfig(level=logging.INFO)
 
@@ -186,21 +184,6 @@ def model_detail(model_slug: str):
             (model_slug,),
         ).fetchall()
     return {"model": dict(model), "scores": [dict(r) for r in scores]}
-
-
-@app.get("/v1/hardware")
-def hardware_catalog():
-    """Expose the curated device catalog without coupling it to model scores."""
-    return {
-        **build_hardware_snapshot(),
-        "upcomingSignals": build_upcoming_snapshot(),
-    }
-
-
-@app.get("/v1/hardware/upcoming")
-def upcoming_hardware():
-    """Expose fresh launch signals separately from verified specifications."""
-    return build_upcoming_snapshot()
 
 
 def require_admin_token(x_admin_token: str | None) -> None:

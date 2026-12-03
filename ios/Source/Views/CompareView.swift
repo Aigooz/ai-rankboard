@@ -79,7 +79,7 @@ struct CompareView: View {
                         compareRow("榜单", activeBoard?.name ?? "-", activeBoard?.name ?? "-")
                         compareRow("参数", firstEntry?.paramsB.map { "\(formatNumber($0))B" } ?? "-", secondEntry?.paramsB.map { "\(formatNumber($0))B" } ?? "-")
                         compareRow("上下文", firstEntry?.contextWindow ?? "-", secondEntry?.contextWindow ?? "-")
-                        compareRow("发布时间", firstEntry?.releaseDate ?? "-", secondEntry?.releaseDate ?? "-")
+                        compareRow("发布时间", releaseDateLabel(firstEntry?.releaseDate), releaseDateLabel(secondEntry?.releaseDate))
                         compareRow(
                             "输入价格",
                             formatPrice(firstEntry?.priceIn, currency: firstEntry?.currency),

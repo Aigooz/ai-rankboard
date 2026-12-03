@@ -13,7 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
@@ -39,7 +38,6 @@ import androidx.navigation.compose.rememberNavController
 import com.ai.rankboard.ui.about.AboutScreen
 import com.ai.rankboard.ui.compare.CompareScreen
 import com.ai.rankboard.ui.detail.DetailScreen
-import com.ai.rankboard.ui.devices.DeviceScreen
 import com.ai.rankboard.ui.favorites.FavoritesScreen
 import com.ai.rankboard.ui.home.HomeScreen
 import com.ai.rankboard.ui.more.MoreScreen
@@ -63,7 +61,7 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
     RankboardBottomTab("home", "榜单", Icons.Filled.BarChart),
     RankboardBottomTab("select", "选型", Icons.Filled.Tune),
     RankboardBottomTab("trends", "趋势", Icons.AutoMirrored.Filled.TrendingUp),
-    RankboardBottomTab("devices", "设备", Icons.Filled.Devices),
+    RankboardBottomTab("compare", "对比", Icons.AutoMirrored.Filled.CompareArrows),
     RankboardBottomTab("more", "工具", Icons.Filled.GridView),
 )
 
@@ -204,12 +202,6 @@ class MainActivity : ComponentActivity() {
                                 showOverview = settings.showOverview,
                             )
                         }
-                        composable("devices") {
-                            DeviceScreen(
-                                onBack = {},
-                                isRoot = true,
-                            )
-                        }
                         composable("more") {
                             MoreScreen(
                                 onOpenCompare = { navController.navigate("compare") },
@@ -246,7 +238,8 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("compare") {
                             CompareScreen(
-                                onBack = { navController.popBackStack() },
+                                onBack = {},
+                                isRoot = true,
                                 onOpenModel = { slug -> navController.navigate("model/$slug") },
                             )
                         }

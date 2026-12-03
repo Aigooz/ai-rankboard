@@ -71,6 +71,7 @@ class SnapshotContractTests(unittest.TestCase):
         )
         self.assertIn("benchmarkMeta", snapshot)
         self.assertIn("livebench", snapshot["benchmarkMeta"])
+        self.assertNotIn("hardware", snapshot)
         for board in snapshot["boards"]:
             self.assertIn(board["slug"], snapshot["entriesByBoard"])
             self.assertEqual(len(snapshot["entriesByBoard"][board["slug"]]), board["model_count"])
@@ -241,14 +242,6 @@ class SnapshotContractTests(unittest.TestCase):
         for observations in second["historyByBoard"].values():
             for observation in observations:
                 observation["fetchedAt"] = "2099-01-01T00:00:00+00:00"
-        first["hardware"]["upcomingSignals"]["signals"] = [{
-            "id": "signal-1",
-            "freshness": "new",
-        }]
-        second["hardware"]["upcomingSignals"]["signals"] = [{
-            "id": "signal-1",
-            "freshness": "aging",
-        }]
         self.assertEqual(
             business_fingerprint(first),
             business_fingerprint(second),
