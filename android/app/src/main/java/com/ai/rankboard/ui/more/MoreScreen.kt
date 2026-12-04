@@ -226,8 +226,8 @@ private fun ToolboxHero(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color(0xFF103F3A),
-        contentColor = Color.White,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -238,23 +238,23 @@ private fun ToolboxHero(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     MobileEyebrow(
                         text = "本机工作台",
-                        color = Color(0xFFFFD27A),
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
                         text = "你的模型情报库",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Black,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
                 Surface(
                     shape = RoundedCornerShape(7.dp),
-                    color = Color.White.copy(alpha = 0.1f),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 ) {
                     Text(
                         text = generatedAt.take(10).ifBlank { "离线可用" },
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                 }
@@ -268,7 +268,7 @@ private fun ToolboxHero(
             if (generatedAt.isNotBlank()) {
                 MobileEyebrow(
                     text = "快照 ${generatedAt.take(10)} · 回到前台自动检查更新",
-                    color = Color.White.copy(alpha = 0.44f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -282,12 +282,12 @@ private fun HeroMetric(value: String, label: String) {
             text = value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Black,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.62f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

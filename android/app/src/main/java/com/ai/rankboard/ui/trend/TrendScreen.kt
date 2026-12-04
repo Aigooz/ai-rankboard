@@ -70,8 +70,8 @@ private enum class TrendSection(val label: String) {
 private fun TrendHero(state: TrendUiState) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color(0xFF103F3A),
-        contentColor = Color.White,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -79,12 +79,12 @@ private fun TrendHero(state: TrendUiState) {
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MobileEyebrow("SIGNAL DESK", color = Color(0xFFFFD27A))
+                MobileEyebrow("SIGNAL DESK", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.weight(1f))
                 Text(
                     "采集 ${state.generatedAt.orEmpty().take(10).ifBlank { "待同步" }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -95,7 +95,7 @@ private fun TrendHero(state: TrendUiState) {
             Text(
                 "网关用量 ≠ 模型能力；资讯与价格迁移按来源分别呈现。",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.66f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -108,12 +108,12 @@ private fun trendHeroMetric(value: String, label: String) {
             value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Black,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.58f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

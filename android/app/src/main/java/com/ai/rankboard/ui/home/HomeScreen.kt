@@ -456,8 +456,12 @@ private fun BoardSpotlight(
     val sourceVisual = sourceVisual(source)
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF0C3D36),
-        contentColor = Color.White,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -467,7 +471,7 @@ private fun BoardSpotlight(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.1f),
+                    color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -491,7 +495,7 @@ private fun BoardSpotlight(
                             text = sourceVisual.label,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
                 }
@@ -499,7 +503,7 @@ private fun BoardSpotlight(
                 Text(
                     text = "快照 ${state.snapshotInfo?.generatedAt?.take(10).orEmpty().ifBlank { "未获取" }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(
@@ -523,7 +527,7 @@ private fun BoardSpotlight(
                             ?: board?.scoreType?.takeIf { it.isNotBlank() }
                             ?: "指标口径以来源说明为准",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.62f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -533,13 +537,13 @@ private fun BoardSpotlight(
                         text = state.total.toString(),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Black,
-                        color = Color(0xFFFFD27A),
+                        color = MaterialTheme.colorScheme.secondary,
                         maxLines = 1,
                     )
                     Text(
                         text = "个结果",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.58f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -548,7 +552,7 @@ private fun BoardSpotlight(
                 onPeriod = onSelectPeriod,
                 onBoard = onSelectBoard,
                 onSort = onSort,
-                dark = true,
+                dark = false,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -557,13 +561,13 @@ private fun BoardSpotlight(
                 Text(
                     text = "${state.entries.size}/${state.total} 已加载",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color.White.copy(alpha = 0.1f),
-                    contentColor = Color.White,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = onSwitchBoard),
@@ -909,9 +913,9 @@ private fun QuickChip(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = when {
-            dark && selected -> Color(0xFFFFD27A)
-            dark -> Color.White.copy(alpha = 0.1f)
-            selected -> MaterialTheme.colorScheme.secondaryContainer
+            dark && selected -> MaterialTheme.colorScheme.secondary
+            dark -> MaterialTheme.colorScheme.primaryContainer
+            selected -> MaterialTheme.colorScheme.primaryContainer
             else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
         },
         modifier = Modifier
@@ -929,9 +933,9 @@ private fun QuickChip(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = when {
-                    dark && selected -> Color(0xFF2F2500)
-                    dark -> Color.White.copy(alpha = 0.78f)
-                    selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                    dark && selected -> MaterialTheme.colorScheme.onSecondary
+                    dark -> MaterialTheme.colorScheme.onPrimaryContainer
+                    selected -> MaterialTheme.colorScheme.onPrimaryContainer
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
@@ -1041,11 +1045,11 @@ private fun TopModelCard(
     val isFirst = entry.rank == 1
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = if (isFirst) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.44f)
+        color = if (isFirst) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (isFirst) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+            if (isFirst) MaterialTheme.colorScheme.secondary.copy(alpha = 0.34f)
             else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
         ),
         modifier = modifier.clickable(role = Role.Button, onClick = onClick),

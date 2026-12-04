@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -140,8 +139,8 @@ fun SelectScreen(
                     item {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF103F3A),
-                            contentColor = Color.White,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
@@ -149,12 +148,12 @@ fun SelectScreen(
                                 verticalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    MobileEyebrow("DECISION DESK", color = Color(0xFFFFD27A))
+                                    MobileEyebrow("DECISION DESK", color = MaterialTheme.colorScheme.primary)
                                     Spacer(Modifier.weight(1f))
                                     Text(
                                         "先场景，后价格",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.58f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -234,12 +233,12 @@ private fun selectionHeroMetric(value: String, label: String) {
             text = value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Black,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.62f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

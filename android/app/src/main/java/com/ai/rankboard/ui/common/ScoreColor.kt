@@ -5,9 +5,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 
-private val LowScore = Color(0xFFEF4444)
-private val MidScore = Color(0xFFF59E0B)
-private val HighScore = Color(0xFF22C55E)
+private val LowScore = Color(0xFFE25555)
+private val MidScore = Color(0xFFD28A1F)
+private val HighScore = Color(0xFF2F62E8)
 
 @Composable
 fun scoreColor(
