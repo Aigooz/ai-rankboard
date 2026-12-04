@@ -1,5 +1,27 @@
 import java.util.Properties
 
+// Public semantic version source of truth. Release tooling reads these literals.
+// Bump exactly one component per release: breaking -> major, feature -> minor, fix -> patch.
+val appVersionMajor = 0
+val appVersionMinor = 21
+val appVersionPatch = 0
+
+require(appVersionMajor in 0..2099) {
+    "appVersionMajor must be between 0 and 2099 so versionCode fits in 32 bits"
+}
+require(appVersionMinor in 0..999) {
+    "appVersionMinor must be between 0 and 999"
+}
+require(appVersionPatch in 0..999) {
+    "appVersionPatch must be between 0 and 999"
+}
+
+val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
+val appVersionCode = appVersionMajor * 1_000_000 + appVersionMinor * 1_000 + appVersionPatch
+require(appVersionCode > 0) {
+    "app version 0.0.0 cannot be mapped to a positive Android versionCode"
+}
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,8 +37,8 @@ android {
         applicationId = "com.ai.rankboard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 87
-        versionName = "0.20.37"
+        versionCode = appVersionCode
+        versionName = appVersionName
         buildConfigField(
             "String",
             "SNAPSHOT_URL",

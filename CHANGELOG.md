@@ -2,8 +2,9 @@
 
 记录自项目首个 Git 版本（v0.3.0，2026-10-03）起的全部变更，由 Git 提交历史与应用内更新清单整理而来，每次发版在顶部追加。
 
-## v0.20.37（2026-12-04）
+## v0.21.0（2026-12-04）
 
+- 版本治理改为严格 SemVer：`MAJOR.MINOR.PATCH` 常量成为唯一版本源，`versionCode` 由 `MAJOR * 1,000,000 + MINOR * 1,000 + PATCH` 强制计算。本次加入真实榜单与完整模型档案等向后兼容功能，因此从 `0.20.36` 升为 `0.21.0 / 21000`，不再沿用未发布的 `0.20.37 / 87`。
 - 修复首页、榜单与相关模型日期显示，移除日期前多余的“发布”字样；发布日期直接显示 `YYYY-MM-DD`，缺失时明确标为待核实。
 - 真实榜单扩展到 47 张、13 个来源：Artificial Analysis、Arena、LiveBench 2.0/1.0、BenchLM 9 张榜、BenchLeader、SWE-bench、Aider、EvalPlus、BFCL、Terminal-Bench 与 OpenRouter 使用趋势。AA/Arena 经 ModelSage 镜像读取的身份关系在来源账本中透明展示。
 - 修复 BenchLeader 导出时误归到 ModelSage 的问题，并适配其官网新增的排序箭头表头；保留推理档位、置信区间、上下文、发布日期与最近评测日期，不把 3:1 混合价伪造成输入/输出单价。

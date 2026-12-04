@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -13,23 +14,127 @@ from urllib.request import Request, urlopen
 
 CHANNEL = "https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/"
 ROOT = Path(__file__).resolve().parents[1]
+GRADLE_PATH = ROOT / "android/app/build.gradle.kts"
+CHANGELOG_PATH = ROOT / "CHANGELOG.md"
+
+SEMVER_PATTERN = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
+MAJOR_LIMIT = 2099
+COMPONENT_LIMIT = 999
 
 
-def validate_manifest(manifest, version, gradle):
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Version must have the form 0.20.16 (without v)")
+@dataclass(frozen=True)
+class AppVersion:
+    major: int
+    minor: int
+    patch: int
+
+    @property
+    def name(self):
+        return f"{self.major}.{self.minor}.{self.patch}"
+
+
+def parse_version(value):
+    if not isinstance(value, str):
+        raise ValueError("Version must be a string")
+    match = SEMVER_PATTERN.fullmatch(value)
+    if not match:
+        raise ValueError("Version must be stable SemVer: MAJOR.MINOR.PATCH without v")
+    return AppVersion(*(int(component) for component in match.groups()))
+
+
+def version_code(version):
+    if not 0 <= version.major <= MAJOR_LIMIT:
+        raise ValueError(f"MAJOR must be between 0 and {MAJOR_LIMIT}")
+    if not 0 <= version.minor <= COMPONENT_LIMIT:
+        raise ValueError(f"MINOR must be between 0 and {COMPONENT_LIMIT}")
+    if not 0 <= version.patch <= COMPONENT_LIMIT:
+        raise ValueError(f"PATCH must be between 0 and {COMPONENT_LIMIT}")
+    code = version.major * 1_000_000 + version.minor * 1_000 + version.patch
+    if code <= 0:
+        raise ValueError("0.0.0 cannot map to a positive Android versionCode")
+    return code
+
+
+def read_source_version(gradle):
+    patterns = {
+        "MAJOR": r"(?m)^\s*val\s+appVersionMajor\s*(?::\s*Int)?\s*=\s*(\d+)\s*$",
+        "MINOR": r"(?m)^\s*val\s+appVersionMinor\s*(?::\s*Int)?\s*=\s*(\d+)\s*$",
+        "PATCH": r"(?m)^\s*val\s+appVersionPatch\s*(?::\s*Int)?\s*=\s*(\d+)\s*$",
+    }
+    components = {}
+    for component, pattern in patterns.items():
+        matches = re.findall(pattern, gradle)
+        if len(matches) != 1:
+            raise ValueError(
+                f"Cannot read exactly one hard-coded appVersion{component.title()} literal"
+            )
+        components[component] = int(matches[0])
+    if not re.search(r"(?m)^\s*versionCode\s*=\s*appVersionCode\s*$", gradle):
+        raise ValueError("versionCode must use the computed appVersionCode")
+    if not re.search(r'(?m)^\s*versionName\s*=\s*appVersionName\s*$', gradle):
+        raise ValueError("versionName must use the computed appVersionName")
+    source = AppVersion(
+        major=components["MAJOR"],
+        minor=components["MINOR"],
+        patch=components["PATCH"],
+    )
+    version_code(source)
+    return source
+
+
+def validate_version_bump(previous_value, current_value):
+    previous = parse_version(previous_value)
+    current = parse_version(current_value)
+    if current.major != previous.major:
+        if (current.major, current.minor, current.patch) != (
+            previous.major + 1,
+            0,
+            0,
+        ):
+            raise ValueError("MAJOR bump must increment MAJOR by one and reset MINOR/PATCH to zero")
+    elif current.minor != previous.minor:
+        if (current.minor, current.patch) != (previous.minor + 1, 0):
+            raise ValueError("MINOR bump must increment MINOR by one and reset PATCH to zero")
+    elif current.patch != previous.patch:
+        if current.patch != previous.patch + 1:
+            raise ValueError("PATCH bump must increment PATCH by exactly one")
+    else:
+        raise ValueError("Version must increase on every public release")
+    return previous, current
+
+
+def changelog_versions(text):
+    headings = re.findall(r"^## v([^\s（(]+)", text, re.MULTILINE)
+    if len(headings) < 2:
+        raise ValueError("Changelog must contain current and previous releases")
+    versions = []
+    for heading in headings:
+        try:
+            versions.append(parse_version(heading))
+        except ValueError as error:
+            raise ValueError(f"Invalid changelog version v{heading}") from error
+    return versions
+
+
+def validate_changelog_version(text, source):
+    versions = changelog_versions(text)
+    if versions[0] != source:
+        raise ValueError(
+            f"Changelog top version v{versions[0].name} does not match source v{source.name}"
+        )
+    validate_version_bump(versions[1].name, versions[0].name)
+
+
+def validate_manifest(manifest, source):
     if not isinstance(manifest, dict):
         raise ValueError("Update manifest must be an object")
+    expected_code = version_code(source)
     code = manifest.get("versionCode")
     if type(code) is not int or code <= 0:
         raise ValueError("versionCode must be a positive integer")
-    source_name = re.search(r'\bversionName\s*=\s*"([^"]+)"', gradle)
-    source_code = re.search(r"\bversionCode\s*=\s*(\d+)", gradle)
-    if not source_name or not source_code:
-        raise ValueError("Cannot read Android source version")
-    if manifest.get("versionName") != version or source_name[1] != version:
-        raise ValueError("Requested, source and update channel versions must match")
-    if code != int(source_code[1]):
+    if manifest.get("versionName") != source.name:
+        raise ValueError("Source and update channel versionName must match")
+    if code != expected_code:
         raise ValueError("Source and update channel versionCode must match")
     sha = manifest.get("sha256")
     if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha):
@@ -39,7 +144,7 @@ def validate_manifest(manifest, version, gradle):
         raise ValueError("APK size must be between 1 and 200000000 bytes")
     if manifest.get("apkUrl") != CHANNEL + "app-release.apk":
         raise ValueError("APK must come from the official HTTPS update channel")
-    return code, sha.lower(), size
+    return expected_code, sha.lower(), size
 
 
 def verify_apk(path, sha, size):
@@ -78,7 +183,14 @@ def download(url, destination, limit):
             output.write(block)
 
 
-def prepare(version, output):
+def prepare(output, previous_version=None):
+    source = read_source_version(GRADLE_PATH.read_text(encoding="utf-8"))
+    changelog = CHANGELOG_PATH.read_text(encoding="utf-8")
+    validate_changelog_version(changelog, source)
+    if previous_version is not None:
+        validate_version_bump(previous_version, source.name)
+    changes = changelog_section(changelog, source.name)
+
     output.mkdir(parents=True, exist_ok=True)
     # Use partial files so a failed verification never leaves a publishable APK.
     manifest_path = output / "app-update.json.part"
@@ -86,15 +198,12 @@ def prepare(version, output):
     try:
         download(CHANNEL + "app-update.json", manifest_path, 1_000_000)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-        code, sha, size = validate_manifest(
-            manifest, version, (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-        )
-        changes = changelog_section((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+        code, sha, size = validate_manifest(manifest, source)
         download(manifest["apkUrl"], apk_path, size)
         verify_apk(apk_path, sha, size)
         (output / "SHA256SUMS").write_text(f"{sha}  app-release.apk\n", encoding="ascii")
         notes = (
-            f"## Android {version}\n\n{changes}\n\n"
+            f"## Android {source.name}\n\n{changes}\n\n"
             f"- Android 8.0+ / `com.ai.rankboard` / versionCode `{code}`\n"
             "- 下载 Assets 中的 `app-release.apk`，不要下载 Source code。\n"
             "- 使用原发布签名，可覆盖安装；`SHA256SUMS` 提供文件完整性校验。\n"
@@ -104,7 +213,7 @@ def prepare(version, output):
         (output / "release-notes.md").write_text(notes, encoding="utf-8")
         manifest_path.replace(output / "app-update.json")
         apk_path.replace(output / "app-release.apk")
-        print(f"Prepared Android {version} (code {code}), {size} bytes, SHA-256 {sha}")
+        print(f"Prepared Android {source.name} (code {code}), {size} bytes, SHA-256 {sha}")
     finally:
         manifest_path.unlink(missing_ok=True)
         apk_path.unlink(missing_ok=True)
@@ -112,11 +221,23 @@ def prepare(version, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--print-version",
+        action="store_true",
+        help="print the hard-coded Android semantic version and exit",
+    )
+    parser.add_argument(
+        "--previous-version",
+        help="latest public version to validate the required semantic-version bump",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "dist/release")
     args = parser.parse_args()
     try:
-        prepare(args.version, args.output)
+        source = read_source_version(GRADLE_PATH.read_text(encoding="utf-8"))
+        if args.print_version:
+            print(source.name)
+        else:
+            prepare(args.output, args.previous_version)
     except (ValueError, OSError) as error:
         print(f"Release preparation failed: {error}", file=sys.stderr)
         return 1

@@ -6,6 +6,47 @@ import java.util.Locale
 
 internal fun detailRankLabel(rank: Int): String = if (rank > 0) "#$rank · 仅本榜" else "名次未获取"
 
+internal fun rankSampleLabel(score: ScoreDto): String = when {
+    score.rank <= 0 -> "名次未获取"
+    score.entryCount > 0 -> "#${score.rank} / ${score.entryCount} 本榜"
+    else -> "#${score.rank} · 仅本榜"
+}
+
+internal fun scoreValueLabel(score: ScoreDto): String {
+    val value = score.score?.takeIf { it.isFinite() }?.let {
+        String.format(Locale.US, "%.1f", it)
+    } ?: return "—"
+    val ci = score.scoreCi?.takeIf { it.isFinite() }?.let {
+        " ±${String.format(Locale.US, "%.1f", it)}"
+    }.orEmpty()
+    val unit = score.board?.metric?.unit?.trim().orEmpty()
+    return value + ci + when {
+        unit.isEmpty() -> ""
+        unit == "%" -> "%"
+        else -> " $unit"
+    }
+}
+
+internal fun metricLabel(score: ScoreDto?): String {
+    val board = score?.board
+    val metric = board?.metric
+    val sourceName = board?.source?.name?.trim().orEmpty()
+    val metricName = metric?.name?.trim().orEmpty()
+        .removePrefix(sourceName)
+        .removePrefix("${sourceName}.")
+        .trim()
+        .takeIf { it.isNotBlank() }
+    val unit = metric?.unit?.trim()?.takeIf { it.isNotBlank() }
+    if (metricName == null) {
+        return unit ?: score?.scoreType?.takeIf { it.isNotBlank() } ?: "榜内"
+    }
+    return when {
+        unit == null || metricName.contains(unit) -> metricName
+        unit == "%" -> "$metricName（%）"
+        else -> "$metricName（$unit）"
+    }
+}
+
 internal data class ModelDisplayParts(
     val name: String,
     val strength: String?,

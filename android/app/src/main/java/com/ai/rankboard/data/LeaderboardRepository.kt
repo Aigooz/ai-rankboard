@@ -17,6 +17,8 @@ class LeaderboardRepository(
 
     fun boards(): List<BoardDto> = local.boards()
 
+    fun sources(): List<SnapshotSourceDto> = local.sources()
+
     fun historyByBoard(): Map<String, List<BoardHistoryDto>> = local.historyByBoard()
 
     fun usageRanking(): UsageRankingDto? = local.usageRanking()

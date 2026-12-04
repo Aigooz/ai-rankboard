@@ -14,9 +14,34 @@ Android 包名是 `com.ai.rankboard`。正式包必须继续使用原来的发�
 47093e6d34cce8f3ee449637cb36083f0bb205b0f36d4d156b3286469035942c
 ```
 
+## 版本规则
+
+Android 公开版本只使用稳定 SemVer `MAJOR.MINOR.PATCH`，不带 `v`、前导零或预发布后缀。唯一版本源是 `android/app/build.gradle.kts` 顶部写死的三个常量：
+
+```kotlin
+val appVersionMajor = 0
+val appVersionMinor = 21
+val appVersionPatch = 0
+```
+
+每次公开版本只能按兼容性递增一个分量，不能跳号、回退或复用：
+
+- 不兼容变更：`MAJOR + 1`，`MINOR` 和 `PATCH` 归零。
+- 向后兼容的功能、数据来源或页面能力新增：`MINOR + 1`，`PATCH` 归零。
+- 向后兼容的缺陷修复：仅 `PATCH + 1`。
+
+`versionName` 和 `versionCode` 不得手写。构建脚本按以下公式生成，并限制各分量范围：
+
+```text
+versionName = MAJOR.MINOR.PATCH
+versionCode = MAJOR * 1,000,000 + MINOR * 1,000 + PATCH
+```
+
+当前 `0.21.0` 对应 `21000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
+
 ## 1. 准备源代码和签名包
 
-1. 在 `android/app/build.gradle.kts` 设置 `versionName`、递增的 `versionCode`，在 `CHANGELOG.md` 添加同版本记录。
+1. 按上述规则只修改 `android/app/build.gradle.kts` 的三个版本常量，并在 `CHANGELOG.md` 顶部添加同版本记录。
 2. 使用 JDK 17、Android SDK 35 和原发布密钥构建。`android/keystore.properties` 的字段为 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，该文件仅保存在本地。
 3. 执行验证并构建：
 
@@ -42,15 +67,16 @@ https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-release.a
 
 ## 3. 发布主仓库 Release
 
-源代码和更新通道提交后，在主仓库 **Actions → Publish Android Release → Run workflow**，选择 `main`，填写版本号（例如 `0.20.16`，不含 `v`）。发布工作流不接收私钥，它复用更新通道已经签名的正式包。
+源代码和更新通道提交后，在主仓库 **Actions → Publish Android Release → Run workflow**，选择 `main` 直接运行。工作流不再接受手填版本号，而是从源码常量读取；发布工作流不接收私钥，它复用更新通道已经签名的正式包。
 
 流程会：
 
-1. 运行发布脚本单测、Android 单测和 lint。
-2. 下载官方更新清单及 APK，比对源码版本、文件大小和 SHA-256。
-3. 用 Android SDK 校验 APK 包名、版本、原发布证书及 zipalign。
-4. 创建指向本次源码提交的 `v<版本>` 标签和草稿 Release。
-5. 上传 `app-release.apk`、`SHA256SUMS`、`app-update.json`，全部成功后公开 Release。
+1. 从源码读取 `MAJOR.MINOR.PATCH` 并计算 `versionCode`。
+2. 对照 GitHub 当前最新正式版验证版本严格递增，并运行发布脚本单测、Android 单测和 lint。
+3. 下载官方更新清单及 APK，比对源码版本、文件大小和 SHA-256。
+4. 用 Android SDK 校验 APK 包名、版本、原发布证书及 zipalign。
+5. 创建指向本次源码提交的 `v<版本>` 标签和草稿 Release。
+6. 上传 `app-release.apk`、`SHA256SUMS`、`app-update.json`，全部成功后公开 Release。
 
 已经公开的同版本 Release 不会被覆盖；草稿可在修复失败原因后重跑。已存在但指向其他提交的标签会阻止发布，避免安装包和源代码错配。发布期间应避免并行修改更新通道中的 APK 和清单。
 
@@ -58,10 +84,11 @@ https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-release.a
 
 ```powershell
 python -m unittest discover -s scripts/tests
-python scripts/prepare_release.py --version 0.20.16 --output dist/release
+python scripts/prepare_release.py --print-version
+python scripts/prepare_release.py --output dist/release
 ```
 
-脚本只校验版本和文件完整性；签名、包名与对齐校验由工作流中的 SDK 工具完成。`dist/` 已忽略，不要把安装包提交主仓库历史。
+本地准备默认不再要求手填版本。签名、包名与对齐校验由工作流中的 SDK 工具完成。`dist/` 已忽略，不要把安装包提交主仓库历史。
 
 ## 4. 发布后验收
 

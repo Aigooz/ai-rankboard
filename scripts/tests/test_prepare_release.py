@@ -15,39 +15,107 @@ SPEC.loader.exec_module(release)
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.gradle = 'versionCode = 66\nversionName = "0.20.16"'
+        self.gradle = "\n".join(
+            [
+                "val appVersionMajor = 0",
+                "val appVersionMinor = 21",
+                "val appVersionPatch = 0",
+                "",
+                "defaultConfig {",
+                "    versionCode = appVersionCode",
+                '    versionName = appVersionName',
+                "}",
+            ]
+        )
+        self.source = release.AppVersion(0, 21, 0)
         self.manifest = {
-            "versionCode": 66,
-            "versionName": "0.20.16",
+            "versionCode": 21000,
+            "versionName": "0.21.0",
             "apkUrl": release.CHANNEL + "app-release.apk",
             "sha256": hashlib.sha256(b"apk").hexdigest().upper(),
             "sizeBytes": 3,
         }
 
-    def test_matching_version(self):
-        code, sha, size = release.validate_manifest(self.manifest, "0.20.16", self.gradle)
-        self.assertEqual((code, sha, size), (66, self.manifest["sha256"].lower(), 3))
+    def test_source_version_and_formula(self):
+        self.assertEqual(release.read_source_version(self.gradle), self.source)
+        self.assertEqual(release.version_code(self.source), 21000)
+        self.assertEqual(release.version_code(release.AppVersion(1, 2, 3)), 1_002_003)
 
-    def test_reject_invalid_fields(self):
+    def test_source_version_rejects_drift_or_invalid_components(self):
+        cases = [
+            self.gradle.replace("appVersionMinor = 21", "appVersionMinor = 1000"),
+            self.gradle.replace("appVersionPatch = 0", "appVersionPatch = 1000"),
+            self.gradle.replace("appVersionMajor = 0", "appVersionMajor = 2100"),
+            self.gradle.replace("versionCode = appVersionCode", "versionCode = 21000"),
+            self.gradle.replace("versionName = appVersionName", 'versionName = "0.21.0"'),
+            self.gradle + "\nval appVersionMajor = 1",
+            "",
+        ]
+        for gradle in cases:
+            with self.subTest(gradle=gradle), self.assertRaises(ValueError):
+                release.read_source_version(gradle)
+
+    def test_semver_parser_is_strict(self):
+        valid = ["0.21.0", "1.0.0", "2099.999.999"]
+        invalid = ["v0.21.0", "0.021.0", "0.21", "0.21.0-beta", "0.21.00", "", None]
+        for version in valid:
+            with self.subTest(version=version):
+                self.assertEqual(release.parse_version(version).name, version)
+        for version in invalid:
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                release.parse_version(version)
+
+    def test_version_bumps_are_exact_and_reset_lower_components(self):
+        valid = [("0.20.36", "0.21.0"), ("0.20.36", "0.20.37"), ("0.20.36", "1.0.0")]
+        for previous, current in valid:
+            with self.subTest(previous=previous, current=current):
+                release.validate_version_bump(previous, current)
+        invalid = [
+            ("0.20.36", "0.20.36"),
+            ("0.20.36", "0.20.35"),
+            ("0.20.36", "0.21.1"),
+            ("0.20.36", "0.22.0"),
+            ("0.20.36", "1.1.0"),
+            ("0.20.36", "0.20.38"),
+        ]
+        for previous, current in invalid:
+            with self.subTest(previous=previous, current=current), self.assertRaises(ValueError):
+                release.validate_version_bump(previous, current)
+
+    def test_changelog_top_matches_source_and_directly_follows_previous_release(self):
+        text = "# Changes\n\n## v0.21.0 (date)\n\n- New\n\n## v0.20.36\n- Old\n"
+        release.validate_changelog_version(text, self.source)
+        with self.assertRaises(ValueError):
+            release.validate_changelog_version(text.replace("0.21.0", "0.22.0"), self.source)
+        with self.assertRaises(ValueError):
+            release.validate_changelog_version(
+                text.replace("0.20.36", "0.19.36"), self.source
+            )
+
+    def test_matching_manifest(self):
+        self.assertEqual(
+            release.validate_manifest(self.manifest, self.source),
+            (21000, self.manifest["sha256"].lower(), 3),
+        )
+
+    def test_reject_invalid_manifest_fields(self):
         cases = {
-            "versionCode": [65, "66", True, 0],
-            "versionName": ["0.20.15", None],
+            "versionCode": [20999, "21000", True, 0],
+            "versionName": ["0.20.37", None],
             "sha256": ["invalid", None, "g" * 64],
             "sizeBytes": [0, -1, "3", True, 200_000_001],
-            "apkUrl": ["http://example.com/app.apk", "https://example.com/app.apk", None],
+            "apkUrl": [
+                "http://example.com/app.apk",
+                "https://example.com/app.apk",
+                None,
+            ],
         }
         for field, values in cases.items():
             for value in values:
                 with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                    release.validate_manifest({**self.manifest, field: value}, "0.20.16", self.gradle)
-
-    def test_reject_requested_version_and_source_mismatch(self):
-        for version, gradle in [("v0.20.16", self.gradle), ("0.20.15", self.gradle),
-                                ("0.20.16", ""), ("0.20.16", self.gradle.replace("66", "67"))]:
-            with self.subTest(version=version, gradle=gradle), self.assertRaises(ValueError):
-                release.validate_manifest(self.manifest, version, gradle)
+                    release.validate_manifest({**self.manifest, field: value}, self.source)
         with self.assertRaises(ValueError):
-            release.validate_manifest([], "0.20.16", self.gradle)
+            release.validate_manifest([], self.source)
 
     def test_hash_and_size_verification(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -59,10 +127,10 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     release.verify_apk(path, sha, size)
 
-    def test_changelog_does_not_include_other_versions(self):
-        text = "# Changes\n\n## v0.20.16 (date)\n\n- New\n\n## v0.20.15\n- Old\n"
-        self.assertEqual(release.changelog_section(text, "0.20.16"), "- New")
-        for version in ["0.20.1", "0.20.17"]:
+    def test_changelog_section_does_not_include_other_versions(self):
+        text = "# Changes\n\n## v0.21.0 (date)\n\n- New\n\n## v0.20.36\n- Old\n"
+        self.assertEqual(release.changelog_section(text, "0.21.0"), "- New")
+        for version in ["0.2.1", "0.21.1"]:
             with self.assertRaises(ValueError):
                 release.changelog_section(text, version)
 
@@ -71,10 +139,23 @@ class ReleaseTests(unittest.TestCase):
             path.write_bytes(b"partial")
             raise OSError("network interrupted")
 
-        with tempfile.TemporaryDirectory() as temp, patch.object(release, "download", broken_download):
-            with self.assertRaises(OSError):
-                release.prepare("0.20.16", Path(temp))
-            self.assertEqual(list(Path(temp).iterdir()), [])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            gradle = root / "build.gradle.kts"
+            changelog = root / "CHANGELOG.md"
+            output = root / "out"
+            gradle.write_text(self.gradle, encoding="utf-8")
+            changelog.write_text(
+                "## v0.21.0\n\n- New\n\n## v0.20.36\n- Old\n", encoding="utf-8"
+            )
+            with (
+                patch.object(release, "GRADLE_PATH", gradle),
+                patch.object(release, "CHANGELOG_PATH", changelog),
+                patch.object(release, "download", broken_download),
+            ):
+                with self.assertRaises(OSError):
+                    release.prepare(output)
+            self.assertEqual(list(output.iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -47,6 +47,70 @@ fun metricExplanation(scoreType: String?): String = when (scoreType?.lowercase()
 fun boardSourceLabel(board: BoardDto?): String = board?.source?.name?.takeIf { it.isNotBlank() }
     ?: board?.sourceId?.takeIf { it.isNotBlank() } ?: "来源未知"
 
+enum class SourceCoverageRole { BENCHMARK, AGGREGATOR, USAGE, REFERENCE }
+
+data class SourceCoverage(
+    val id: String,
+    val name: String,
+    val url: String?,
+    val boardCount: Int,
+    val failedBoardCount: Int,
+    val staleBoardCount: Int,
+    val retrievalVia: String?,
+    val role: SourceCoverageRole,
+)
+
+/** Keep every declared source visible, including usage-only and reference-only sources. */
+fun sourceCoverage(
+    sources: List<SnapshotSourceDto>,
+    boards: List<BoardDto>,
+): List<SourceCoverage> {
+    val sourceIds = LinkedHashSet<String>()
+    sources.map { it.id.trim() }.filterTo(sourceIds) { it.isNotBlank() }
+    boards.map { it.sourceId.trim() }.filterTo(sourceIds) { it.isNotBlank() }
+    val sourcesById = sources.filter { it.id.isNotBlank() }.associateBy { it.id }
+    val boardsBySource = boards.filter { it.sourceId.isNotBlank() }.groupBy { it.sourceId }
+
+    return sourceIds.map { id ->
+        val source = sourcesById[id]
+        val sourceBoards = boardsBySource[id].orEmpty()
+        val role = when {
+            sourceBoards.any {
+                it.dimension == "usage" ||
+                    it.scoreType == "openrouter_usage" ||
+                    it.slug == "openrouter-weekly-usage"
+            } || id == "openrouter" -> SourceCoverageRole.USAGE
+            id == "modelsage" -> SourceCoverageRole.AGGREGATOR
+            sourceBoards.isEmpty() -> SourceCoverageRole.REFERENCE
+            else -> SourceCoverageRole.BENCHMARK
+        }
+        SourceCoverage(
+            id = id,
+            name = source?.name?.takeIf { it.isNotBlank() }
+                ?: sourceBoards.firstOrNull()?.source?.name?.takeIf { it.isNotBlank() }
+                ?: id,
+            url = sourceHttpUrl(source?.url)
+                ?: sourceHttpUrl(sourceBoards.firstOrNull()?.source?.url),
+            boardCount = sourceBoards.size,
+            failedBoardCount = sourceBoards.count {
+                it.health?.latestAttemptStatus.equals("error", ignoreCase = true)
+            },
+            staleBoardCount = sourceBoards.count { it.health?.stale == true },
+            retrievalVia = source?.retrievalVia?.takeIf { it.isNotBlank() }
+                ?: sourceBoards.firstOrNull()?.retrievalVia?.takeIf { it.isNotBlank() }
+                ?: sourceBoards.firstOrNull()?.source?.retrievalVia?.takeIf { it.isNotBlank() },
+            role = role,
+        )
+    }
+}
+
+fun sourceCoverageLabel(source: SourceCoverage): String = when (source.role) {
+    SourceCoverageRole.BENCHMARK -> "${source.name} · ${source.boardCount}"
+    SourceCoverageRole.AGGREGATOR -> "${source.name} · 聚合"
+    SourceCoverageRole.USAGE -> "${source.name} · 用量"
+    SourceCoverageRole.REFERENCE -> "${source.name} · 参考"
+}
+
 fun boardCompactStatus(board: BoardDto?, now: Instant = Instant.now()): String {
     if (board == null) return "抓取时间未知"
     val success = board.health?.lastSuccessAt?.takeIf { it.isNotBlank() } ?: board.lastSuccessAt
