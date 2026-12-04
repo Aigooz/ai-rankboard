@@ -20,7 +20,7 @@ Android 公开版本只使用稳定 SemVer `MAJOR.MINOR.PATCH`，不带 `v`、�
 
 ```kotlin
 val appVersionMajor = 0
-val appVersionMinor = 21
+val appVersionMinor = 22
 val appVersionPatch = 0
 ```
 
@@ -37,7 +37,7 @@ versionName = MAJOR.MINOR.PATCH
 versionCode = MAJOR * 1,000,000 + MINOR * 1,000 + PATCH
 ```
 
-当前 `0.21.0` 对应 `21000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
+当前 `0.22.0` 对应 `22000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
 
 ## 1. 准备源代码和签名包
 

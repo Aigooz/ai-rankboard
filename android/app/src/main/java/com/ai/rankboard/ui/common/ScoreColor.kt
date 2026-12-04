@@ -3,11 +3,16 @@ package com.ai.rankboard.ui.common
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 
-private val LowScore = Color(0xFFE25555)
-private val MidScore = Color(0xFFD28A1F)
-private val HighScore = Color(0xFF2F62E8)
+private val LightLowScore = Color(0xFFC43D57)
+private val LightMidScore = Color(0xFFA96000)
+private val LightHighScore = Color(0xFF007F6B)
+
+private val DarkLowScore = Color(0xFFFF8297)
+private val DarkMidScore = Color(0xFFFFC857)
+private val DarkHighScore = Color(0xFF5BE8C2)
 
 @Composable
 fun scoreColor(
@@ -17,10 +22,14 @@ fun scoreColor(
 ): Color {
     if (score == null || score.isNaN()) return MaterialTheme.colorScheme.onSurfaceVariant
     val ratio = normalizedScoreRatio(score, minScore, maxScore) ?: return MaterialTheme.colorScheme.onSurfaceVariant
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val low = if (dark) DarkLowScore else LightLowScore
+    val mid = if (dark) DarkMidScore else LightMidScore
+    val high = if (dark) DarkHighScore else LightHighScore
     return if (ratio < 0.5f) {
-        lerp(LowScore, MidScore, ratio * 2f)
+        lerp(low, mid, ratio * 2f)
     } else {
-        lerp(MidScore, HighScore, (ratio - 0.5f) * 2f)
+        lerp(mid, high, (ratio - 0.5f) * 2f)
     }
 }
 

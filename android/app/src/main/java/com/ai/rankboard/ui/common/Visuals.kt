@@ -84,18 +84,18 @@ fun SourceBadge(
 ) {
     val visual = remember(sourceId) { sourceVisual(sourceId) }
     val container = if (selected) {
-        visual.color.copy(alpha = 0.13f)
+        visual.color.copy(alpha = 0.2f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = container,
-        border = if (selected) {
-            androidx.compose.foundation.BorderStroke(1.dp, visual.color.copy(alpha = 0.5f))
-        } else {
-            null
-        },
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (selected) visual.color.copy(alpha = 0.88f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+        ),
         modifier = modifier
             .heightIn(min = if (onClick != null) 48.dp else 0.dp)
             .clickable(
@@ -132,6 +132,7 @@ fun SourceBadge(
                 },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -149,16 +150,22 @@ fun ScoreBar(
 ) {
     val ratio = normalizedScoreRatio(score, minScore, maxScore) ?: 0f
     val color = scoreColor(score, minScore, maxScore)
+    val shape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .height(height)
-            .background(color.copy(alpha = 0.15f), RoundedCornerShape(percent = 50)),
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, shape)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                shape,
+            ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(ratio)
-                .background(color, RoundedCornerShape(percent = 50)),
+                .background(color, shape),
         )
     }
 }

@@ -1,9 +1,11 @@
 package com.ai.rankboard.ui.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,15 +13,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -47,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -162,6 +168,11 @@ fun DetailScreen(
                     context = context,
                 )
             }
+            if (abilities.isNotEmpty()) {
+                item(key = "ability-map") {
+                    AbilityOverviewCard(scores = abilities)
+                }
+            }
             if (pricing != null) {
                 item(key = "pricing") {
                     PricingCard(
@@ -205,18 +216,13 @@ fun DetailScreen(
                 item(key = "cross-board") {
                     CrossBoardNotice()
                 }
-                abilities
-                    .groupBy { it.dimension.ifBlank { "other" } }
-                    .forEach { (dimension, scores) ->
-                        item(key = "ability-$dimension") {
-                            ScoreGroupCard(
-                                title = dimensionLabel(dimension),
-                                scores = scores,
-                                generatedAt = state.generatedAt,
-                                context = context,
-                            )
-                        }
-                    }
+                item(key = "ability-scores") {
+                    ScoreCollectionCard(
+                        groups = abilities.groupBy { it.dimension.ifBlank { "other" } },
+                        generatedAt = state.generatedAt,
+                        context = context,
+                    )
+                }
             }
             if (usageScores.isNotEmpty()) {
                 item(key = "usage-heading") {
@@ -241,9 +247,8 @@ fun DetailScreen(
                     }
                 }
                 item(key = "usage-scores") {
-                    ScoreGroupCard(
-                        title = "非能力指标",
-                        scores = usageScores,
+                    ScoreCollectionCard(
+                        groups = mapOf("usage" to usageScores),
                         generatedAt = state.generatedAt,
                         context = context,
                     )
@@ -351,6 +356,144 @@ private fun DetailLoadState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 10.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun AbilityOverviewCard(scores: List<ScoreDto>) {
+    val overview = remember(scores) { selectRadarScores(scores).take(5) }
+    if (overview.isEmpty()) return
+
+    AppCard(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "能力地图",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "每条横条按本榜名次定位，不跨来源相加",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+                    ),
+                ) {
+                    Text(
+                        "${overview.size} 个维度",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            overview.forEach { score ->
+                val sourceId = score.board?.sourceId?.takeIf(String::isNotBlank)
+                    ?: boardSourceId(score.boardSlug)
+                val source = sourceVisual(sourceId)
+                val ratio = rankPositionRatio(score) ?: radarRatio(score) ?: 0f
+                val barColor = scoreColor(score.score, score.scoreMin, score.scoreMax)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.width(104.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            dimensionLabel(score.dimension),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .background(source.color, RoundedCornerShape(2.dp)),
+                            )
+                            Text(
+                                source.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                scoreValueLabel(score),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = barColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                rankPercentBandLabel(score),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(9.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    RoundedCornerShape(5.dp),
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    RoundedCornerShape(5.dp),
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                                    .background(barColor, RoundedCornerShape(5.dp)),
+                            )
+                        }
+                        Text(
+                            rankSampleLabel(score),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -511,6 +654,9 @@ private fun ModelProfileCard(
                         modifier = Modifier.fillMaxWidth(),
                         height = 8.dp,
                     )
+                    if (primary.rank > 0) {
+                        RankPositionGauge(primary)
+                    }
                 }
             } else {
                 Text(
@@ -621,24 +767,127 @@ private fun ProfileStat(
     label: String,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f),
+        ),
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            value,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankPositionGauge(
+    score: ScoreDto,
+    modifier: Modifier = Modifier,
+) {
+    val ratio = rankPositionRatio(score) ?: return
+    val markerSize = 14.dp
+    val markerColor = scoreColor(score.score, score.scoreMin, score.scoreMax)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "本榜位置",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                rankPercentBandLabel(score),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.72f),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.9f),
+                                MaterialTheme.colorScheme.primary,
+                            ),
+                        ),
+                        RoundedCornerShape(4.dp),
+                    ),
+            )
+            listOf(0.25f, 0.5f, 0.75f).forEach { tick ->
+                Box(
+                    modifier = Modifier
+                        .offset(x = maxWidth * tick - 1.dp)
+                        .size(width = 2.dp, height = 10.dp)
+                        .background(
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.75f),
+                            RoundedCornerShape(1.dp),
+                        ),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .offset(x = (maxWidth - markerSize) * ratio)
+                    .size(markerSize)
+                    .background(markerColor, CircleShape)
+                    .border(
+                        2.dp,
+                        MaterialTheme.colorScheme.surfaceContainerLowest,
+                        CircleShape,
+                    ),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "后段",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                rankSampleLabel(score),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "榜首",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -649,25 +898,51 @@ private fun ModelFact(
     modifier: Modifier = Modifier,
     emphasized: Boolean = false,
 ) {
-    Column(
+    val container = if (emphasized) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = container,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (emphasized) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
+            },
+        ),
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (emphasized) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (emphasized) {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+            )
+            Text(
+                value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (emphasized) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -805,7 +1080,7 @@ private fun PriceMetric(label: String, value: String, modifier: Modifier = Modif
     Column(
         modifier = modifier
             .background(
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.64f),
                 RoundedCornerShape(7.dp),
             )
             .padding(horizontal = 11.dp, vertical = 10.dp),
@@ -814,7 +1089,7 @@ private fun PriceMetric(label: String, value: String, modifier: Modifier = Modif
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
         )
         Text(
             value,
@@ -823,47 +1098,59 @@ private fun PriceMetric(label: String, value: String, modifier: Modifier = Modif
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
     }
 }
 
 @Composable
-private fun ScoreGroupCard(
-    title: String,
-    scores: List<ScoreDto>,
+private fun ScoreCollectionCard(
+    groups: Map<String, List<ScoreDto>>,
     generatedAt: String?,
     context: android.content.Context,
 ) {
-    val sourceCount = scores
-        .map { it.board?.sourceId?.takeIf(String::isNotBlank) ?: boardSourceId(it.boardSlug) }
-        .distinct()
-        .size
     AppCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${scores.size} 个榜 · $sourceCount 源",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            scores.forEachIndexed { index, score ->
-                if (index > 0) {
+        Column {
+            groups.entries.forEachIndexed { groupIndex, (dimension, scores) ->
+                val sourceCount = scores
+                    .map {
+                        it.board?.sourceId?.takeIf(String::isNotBlank)
+                            ?: boardSourceId(it.boardSlug)
+                    }
+                    .distinct()
+                    .size
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            dimensionLabel(dimension),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${scores.size} 个榜 · $sourceCount 源",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    scores.forEachIndexed { index, score ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                        ScoreRow(
+                            score = score,
+                            generatedAt = generatedAt,
+                            context = context,
+                        )
+                    }
+                }
+                if (groupIndex < groups.size - 1) {
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
                     )
                 }
-                ScoreRow(
-                    score = score,
-                    generatedAt = generatedAt,
-                    context = context,
-                )
             }
         }
     }
@@ -914,6 +1201,11 @@ private fun ScoreRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .background(sourceVisual(sourceId).color, RoundedCornerShape(2.dp)),
+                )
                 Text(
                     score.boardName,
                     style = MaterialTheme.typography.bodyMedium,
@@ -951,7 +1243,7 @@ private fun ScoreRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 1.dp),
-                    height = 4.dp,
+                    height = 6.dp,
                 )
             }
         }
