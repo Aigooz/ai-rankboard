@@ -55,6 +55,59 @@ class BoardTrustTest {
         )
         assertEquals(listOf("overall", "livebench-v2-overall"), orderedBoards(boards).map { it.slug })
     }
+    @Test fun sourceCoverageKeepsBenchmarkUsageAndReferenceSourcesVisible() {
+        val sources = listOf(
+            SnapshotSourceDto("hle", "CAIS / Scale AI", "https://lastexam.ai/"),
+            SnapshotSourceDto("modelsage", "ModelSage", "https://modelsage.cn"),
+            SnapshotSourceDto(
+                "artificial-analysis",
+                "Artificial Analysis",
+                "https://artificialanalysis.ai/",
+                retrievalVia = "ModelSage",
+            ),
+            SnapshotSourceDto("openrouter", "OpenRouter", "https://openrouter.ai/rankings"),
+        )
+        val boards = listOf(
+            BoardDto(
+                "agent",
+                "Agent",
+                "agent",
+                sourceId = "artificial-analysis",
+                health = BoardHealthDto(latestAttemptStatus = "error"),
+            ),
+            BoardDto(
+                "openrouter-weekly-usage",
+                "OpenRouter 周用量",
+                "usage",
+                sourceId = "openrouter",
+                scoreType = "openrouter_usage",
+            ),
+        )
+        val coverage = sourceCoverage(sources, boards)
+        assertEquals(4, coverage.size)
+        assertEquals(SourceCoverageRole.REFERENCE, coverage.first { it.id == "hle" }.role)
+        assertEquals(SourceCoverageRole.AGGREGATOR, coverage.first { it.id == "modelsage" }.role)
+        val artificialAnalysis = coverage.first { it.id == "artificial-analysis" }
+        assertEquals(SourceCoverageRole.BENCHMARK, artificialAnalysis.role)
+        assertEquals("ModelSage", artificialAnalysis.retrievalVia)
+        assertEquals(1, artificialAnalysis.failedBoardCount)
+        assertEquals("Artificial Analysis · 1", sourceCoverageLabel(artificialAnalysis))
+        assertEquals(SourceCoverageRole.USAGE, coverage.first { it.id == "openrouter" }.role)
+        assertEquals("OpenRouter · 用量", sourceCoverageLabel(coverage.first { it.id == "openrouter" }))
+        assertEquals("CAIS / Scale AI · 参考", sourceCoverageLabel(coverage.first { it.id == "hle" }))
+        assertEquals("ModelSage · 聚合", sourceCoverageLabel(coverage.first { it.id == "modelsage" }))
+    }
+    @Test fun bundledSnapshotShowsEverySourceInsteadOfOnlyTheActiveBoard() {
+        val path = java.io.File("src/main/assets/leaderboards.json").takeIf { it.isFile }
+            ?: java.io.File("app/src/main/assets/leaderboards.json")
+        val snapshot = Gson().fromJson(path.readText(), Snapshot::class.java)
+        val coverage = sourceCoverage(snapshot.sources, snapshot.boards)
+        assertEquals(snapshot.sources.map { it.id }, coverage.map { it.id })
+        assertEquals(13, coverage.size)
+        assertEquals(47, coverage.sumOf { it.boardCount })
+        assertTrue(coverage.any { it.id == "livebench" && it.boardCount == 16 })
+        assertTrue(coverage.any { it.id == "artificial-analysis" && it.retrievalVia == "ModelSage" })
+    }
     @Test fun safeSourceLinksOnly() {
         assertEquals("https://livebench.ai/", sourceHttpUrl(" https://livebench.ai/ "))
         listOf(null, "", "javascript:alert(1)", "file:///etc/passwd", "https:///no-host", "/local").forEach {

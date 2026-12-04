@@ -20,6 +20,49 @@ class DetailPresentationTest {
         assertEquals("名次未获取", detailRankLabel(0))
         assertTrue(detailRankLabel(1).contains("仅本榜"))
     }
+    @Test fun scoreRowsExposeUnitAndBoardSampleWithoutDroppingMetadata() {
+        val board = BoardDto(
+            slug = "aider-polyglot",
+            name = "Aider Polyglot",
+            dimension = "coding",
+            metric = BoardMetricDto(name = "双轮通过率", unit = "%"),
+        )
+        val score = ScoreDto(
+            boardSlug = board.slug,
+            boardName = board.name,
+            dimension = board.dimension,
+            scoreType = "aider_polyglot",
+            rank = 3,
+            score = 82.4,
+            scoreCi = 1.2,
+            entryCount = 69,
+            board = board,
+        )
+        assertEquals("82.4 ±1.2%", scoreValueLabel(score))
+        assertEquals("#3 / 69 本榜", rankSampleLabel(score))
+        assertEquals("双轮通过率（%）", metricLabel(score))
+        assertEquals("—", scoreValueLabel(score.copy(score = null)))
+        assertEquals("名次未获取", rankSampleLabel(score.copy(rank = 0)))
+    }
+    @Test fun metricLabelDoesNotRepeatTheSourceName() {
+        val board = BoardDto(
+            slug = "overall",
+            name = "综合能力",
+            dimension = "overall",
+            source = SnapshotSourceDto(id = "artificial-analysis", name = "Artificial Analysis"),
+            metric = BoardMetricDto(name = "Artificial Analysis 来源指标"),
+        )
+        val score = ScoreDto(
+            boardSlug = board.slug,
+            boardName = board.name,
+            dimension = board.dimension,
+            scoreType = "aa_index",
+            rank = 1,
+            score = 100.0,
+            board = board,
+        )
+        assertEquals("来源指标", metricLabel(score))
+    }
     @Test fun bundledMetadataOnlyModelsRemainNavigable() {
         val path = java.io.File("src/main/assets/leaderboards.json").takeIf { it.isFile }
             ?: java.io.File("app/src/main/assets/leaderboards.json")

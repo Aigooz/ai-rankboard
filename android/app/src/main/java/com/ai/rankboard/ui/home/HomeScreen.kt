@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -80,6 +81,7 @@ import com.ai.rankboard.ui.common.ScoreBar
 import com.ai.rankboard.ui.common.SearchField
 import com.ai.rankboard.ui.common.SectionHeader
 import com.ai.rankboard.ui.common.SourceBadge
+import com.ai.rankboard.ui.common.SourceCoverageCard
 import com.ai.rankboard.ui.common.VendorIcon
 import com.ai.rankboard.ui.common.openUrl
 import com.ai.rankboard.ui.common.scoreColor
@@ -206,6 +208,12 @@ fun HomeScreen(
                         onSelectPeriod = vm::setPeriod,
                         onSort = vm::setSort,
                         onSwitchBoard = { filterSheetOpen = true },
+                    )
+                }
+                item(key = "source-coverage") {
+                    SourceCoverageCard(
+                        sources = state.sourceCoverage,
+                        activeSourceId = activeBoard?.sourceId,
                     )
                 }
                 item(key = "board-provenance") {
@@ -534,7 +542,7 @@ private fun BoardSpotlight(
                             ?: "指标口径以来源说明为准",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -866,6 +874,7 @@ private fun weeklyChangeColor(value: String?): Color = when {
 }
 
 /** 榜单/时间区间与排序的快捷芯片：高频操作不再需要打开筛选弹层。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickChipsRow(
     state: HomeUiState,
@@ -886,13 +895,18 @@ private fun QuickChipsRow(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(state.periodOptions, key = { it.id }) { option ->
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                state.periodOptions.forEach { option ->
                     QuickChip(
                         label = "${option.label} · ${option.count}",
                         selected = state.period == option.id,
                         onClick = { onPeriod(option.id) },
                         dark = dark,
+                        compact = true,
                     )
                 }
             }
@@ -903,13 +917,18 @@ private fun QuickChipsRow(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(state.boardsForTab, key = { it.slug }) { board ->
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                state.boardsForTab.forEach { board ->
                     QuickChip(
                         label = board.name,
                         selected = state.selectedBoard == board.slug,
                         onClick = { onBoard(board.slug) },
                         dark = dark,
+                        compact = true,
                     )
                 }
             }
@@ -948,6 +967,7 @@ private fun QuickChip(
     selected: Boolean,
     onClick: () -> Unit,
     dark: Boolean = false,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -959,18 +979,19 @@ private fun QuickChip(
             else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
         },
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = if (compact) 38.dp else 48.dp)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 10.dp),
+                .heightIn(min = if (compact) 38.dp else 48.dp)
+                .padding(horizontal = if (compact) 8.dp else 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = if (compact) MaterialTheme.typography.labelSmall
+                else MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = when {
                     dark && selected -> MaterialTheme.colorScheme.onSecondary
@@ -978,10 +999,10 @@ private fun QuickChip(
                     selected -> MaterialTheme.colorScheme.onPrimaryContainer
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
-                softWrap = false,
+                maxLines = if (compact) 3 else 2,
+                softWrap = true,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp),
+                modifier = Modifier.widthIn(max = 260.dp),
             )
         }
     }
@@ -1013,6 +1034,9 @@ private fun LeaderboardOverview(
             )
             if (topModels.isNotEmpty()) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
@@ -1020,7 +1044,9 @@ private fun LeaderboardOverview(
                         TopModelCard(
                             entry = entry,
                             onClick = { onOpenModel(entry.slug) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
                             scoreMin = scoreMin,
                             scoreMax = scoreMax,
                         )
@@ -1079,6 +1105,7 @@ private fun TopModelCard(
     scoreMin: Double?,
     scoreMax: Double?,
 ) {
+    val display = parseModelStrength(entry.displayName)
     val accent = when (entry.rank) {
         1 -> Color(0xFFB7791F)
         2 -> Color(0xFF62758A)
@@ -1095,7 +1122,9 @@ private fun TopModelCard(
             if (isFirst) MaterialTheme.colorScheme.secondary.copy(alpha = 0.34f)
             else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
         ),
-        modifier = modifier.clickable(role = Role.Button, onClick = onClick),
+        modifier = modifier
+            .fillMaxHeight()
+            .clickable(role = Role.Button, onClick = onClick),
     ) {
         Column(
             modifier = Modifier
@@ -1113,19 +1142,33 @@ private fun TopModelCard(
             )
             VendorIcon(vendor = entry.vendor, size = 26.dp)
             Text(
-                text = parseModelStrength(entry.displayName).first,
+                text = display.first,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                minLines = 1,
+                maxLines = 3,
+                minLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
+            display.second?.let { strength ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                ) {
+                    Text(
+                        strength,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
             Text(
                 text = releaseDateLabel(entry.releaseDate),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 textAlign = TextAlign.Center,
             )
             Text(
@@ -1141,35 +1184,6 @@ private fun TopModelCard(
                 modifier = Modifier.fillMaxWidth(),
                 height = 4.dp,
             )
-        }
-    }
-}
-
-@Composable
-private fun DataSourceStrip(
-    sources: List<Pair<String, Int>>,
-    selectedSource: String?,
-    onSelectSource: (String?) -> Unit,
-) {
-    if (sources.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionHeader(title = "数据来源")
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(
-                sources.sortedWith(
-                    compareBy<Pair<String, Int>> { it.first },
-                ),
-                key = { it.first },
-            ) { (sourceId, count) ->
-                SourceBadge(
-                    sourceId = sourceId,
-                    count = count,
-                    selected = selectedSource == sourceId || sources.size == 1,
-                    onClick = if (sources.size == 1) null else {
-                        { onSelectSource(if (selectedSource == sourceId) null else sourceId) }
-                    },
-                )
-            }
         }
     }
 }
@@ -1274,7 +1288,6 @@ private fun FilterSheet(
                     selected = sort == key,
                     onClick = { onSelectSort(key) },
                     label = label,
-                    labelMaxWidth = 132.dp,
                 )
             }
         }
@@ -1285,7 +1298,6 @@ private fun FilterSheet(
                         selected = state.period == option.id,
                         onClick = { onSelectPeriod(option.id) },
                         label = "${option.label} · ${option.count}",
-                        labelMaxWidth = 170.dp,
                     )
                 }
             }
@@ -1296,7 +1308,6 @@ private fun FilterSheet(
                         selected = state.selectedBoard == board.slug,
                         onClick = { onSelectBoard(board.slug) },
                         label = board.name,
-                        labelMaxWidth = 224.dp,
                     )
                 }
             }
@@ -1307,7 +1318,6 @@ private fun FilterSheet(
                     selected = state.regionFilter == region,
                     onClick = { onSelectRegion(region) },
                     label = region.label,
-                    labelMaxWidth = 104.dp,
                 )
             }
         }
@@ -1323,7 +1333,6 @@ private fun FilterSheet(
                         selected = vendor in state.vendorFilter,
                         onClick = { onSelectVendor(vendor) },
                         label = vendor,
-                        labelMaxWidth = 180.dp,
                     )
                 }
             }
@@ -1353,7 +1362,6 @@ private fun RankFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     label: String,
-    labelMaxWidth: androidx.compose.ui.unit.Dp = 232.dp,
 ) {
     FilterChip(
         selected = selected,
@@ -1361,10 +1369,10 @@ private fun RankFilterChip(
         label = {
             Text(
                 text = label,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 3,
+                softWrap = true,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = labelMaxWidth),
+                modifier = Modifier.widthIn(max = 260.dp),
             )
         },
         colors = FilterChipDefaults.filterChipColors(

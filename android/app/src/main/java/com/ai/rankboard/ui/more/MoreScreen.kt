@@ -42,9 +42,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ai.rankboard.BuildConfig
 import com.ai.rankboard.RankboardApp
+import com.ai.rankboard.data.sourceCoverage
 import com.ai.rankboard.ui.common.MobileEyebrow
 import com.ai.rankboard.ui.common.MobilePageHeader
-import com.ai.rankboard.ui.common.SourceBadge
+import com.ai.rankboard.ui.common.SourceCoverageCard
 
 private data class MoreTool(
     val title: String,
@@ -164,39 +165,9 @@ fun MoreScreen(
                     MobileEyebrow("当前快照来源")
                 }
                 item(key = "sources") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                "同一模型在不同榜单中的分数不可直接相加。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                sourceIds.take(3).forEach { sourceId ->
-                                    SourceBadge(sourceId = sourceId, selected = true)
-                                }
-                            }
-                            if (sourceIds.size > 3) {
-                                Text(
-                                    "另有 ${sourceIds.size - 3} 个来源，可在各榜单的口径详情中查看。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
+                    SourceCoverageCard(
+                        sources = sourceCoverage(snapshot.sources, snapshot.boards),
+                    )
                 }
             }
             item(key = "about") {

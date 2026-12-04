@@ -13,7 +13,9 @@ import com.ai.rankboard.data.ModelRegion
 import com.ai.rankboard.data.PeriodOption
 import com.ai.rankboard.data.Periods
 import com.ai.rankboard.data.SnapshotInfo
+import com.ai.rankboard.data.SourceCoverage
 import com.ai.rankboard.data.SnapshotUpdateStatus
+import com.ai.rankboard.data.sourceCoverage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +68,7 @@ data class HomeUiState(
     val loadingMore: Boolean = false,
     val offline: Boolean = false,
     val snapshotInfo: SnapshotInfo? = null,
+    val sourceCoverage: List<SourceCoverage> = emptyList(),
     val updateMessage: String = "",
     val hleReference: com.ai.rankboard.data.BenchmarkReferenceDto? = null,
 )
@@ -83,7 +86,13 @@ class HomeViewModel(
     private var loadKey: List<Any?>? = null
 
     init {
-        _state.update { it.copy(snapshotInfo = repository.snapshotInfo(), hleReference = repository.benchmarkReference("hle")) }
+        _state.update {
+            it.copy(
+                snapshotInfo = repository.snapshotInfo(),
+                sourceCoverage = repositorySourceCoverage(),
+                hleReference = repository.benchmarkReference("hle"),
+            )
+        }
         loadBoardsForTab(_state.value.tab)
         viewModelScope.launch {
             val recent = runCatching { repository.recentlyReleasedModels() }.getOrDefault(emptyList())
@@ -214,6 +223,7 @@ class HomeViewModel(
             _state.update {
                 it.copy(
                     snapshotInfo = repository.snapshotInfo(),
+                    sourceCoverage = repositorySourceCoverage(),
                     hleReference = repository.benchmarkReference("hle"),
                     updateMessage = updateResult?.message.orEmpty(),
                 )
@@ -309,6 +319,10 @@ class HomeViewModel(
             _state.update { it.copy(vendorOptions = options) }
         }
     }
+
+    private fun repositorySourceCoverage(): List<SourceCoverage> =
+        runCatching { sourceCoverage(repository.sources(), repository.boards()) }
+            .getOrDefault(emptyList())
 
     private suspend fun fetchPage(boardSlug: String, reset: Boolean) {
         val s = _state.value

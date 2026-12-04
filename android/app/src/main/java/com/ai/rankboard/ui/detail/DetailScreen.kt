@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +65,7 @@ import com.ai.rankboard.data.sourceHttpUrl
 import com.ai.rankboard.ui.common.AppCard
 import com.ai.rankboard.ui.common.CrossBoardNotice
 import com.ai.rankboard.ui.common.HeaderIconAction
+import com.ai.rankboard.ui.common.MobileEyebrow
 import com.ai.rankboard.ui.common.MobilePageHeader
 import com.ai.rankboard.ui.common.ScoreBar
 import com.ai.rankboard.ui.common.SectionHeader
@@ -151,17 +154,12 @@ fun DetailScreen(
             item(key = "profile") {
                 ModelProfileCard(
                     model = model,
-                    scoreCount = abilities.size,
-                    sourceCount = sourceRows.size,
-                    context = context,
-                )
-            }
-            item(key = "performance") {
-                PerformanceOverviewCard(
                     primary = primary,
-                    abilityCount = abilities.size,
                     best = best,
+                    abilityCount = abilities.size,
+                    sources = sourceRows,
                     generatedAt = state.generatedAt,
+                    context = context,
                 )
             }
             if (pricing != null) {
@@ -357,29 +355,44 @@ private fun DetailLoadState(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelProfileCard(
     model: ModelDetailDto,
-    scoreCount: Int,
-    sourceCount: Int,
+    primary: ScoreDto?,
+    best: ScoreDto?,
+    abilityCount: Int,
+    sources: List<DetailSource>,
+    generatedAt: String?,
     context: android.content.Context,
 ) {
     val display = modelDisplayParts(model.displayName)
     val dateUrl = sourceHttpUrl(model.releaseDateSourceUrl)
     val modelUrl = sourceHttpUrl(model.sourceUrl)
+    val primarySource = primary?.board?.source?.name?.takeIf { it.isNotBlank() }
+        ?: primary?.board?.sourceId?.takeIf { it.isNotBlank() }?.let { sourceVisual(it).label }
+    val primaryVersion = primary?.board?.evaluation?.version?.takeIf { it.isNotBlank() }
+        ?: primary?.board?.release?.takeIf { it.isNotBlank() }
+    val primaryContext = listOfNotNull(
+        primarySource,
+        metricLabel(primary),
+        primaryVersion?.let { "版本 $it" },
+    ).joinToString(" · ")
+    val snapshotDate = generatedAt?.take(10)?.takeIf { it.isNotBlank() } ?: "未获取"
+
     AppCard(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(13.dp),
             ) {
-                VendorIcon(vendor = model.vendor, size = 52.dp)
+                VendorIcon(vendor = model.vendor, size = 56.dp)
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         display.name,
@@ -388,21 +401,19 @@ private fun ModelProfileCard(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
                             model.vendor?.takeIf { it.isNotBlank() } ?: "厂商未获取",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                                 modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 2,
                         )
                         display.strength?.let {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer,
                             ) {
                                 Text(
@@ -411,16 +422,122 @@ private fun ModelProfileCard(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                             }
                         }
                     }
                 }
             }
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            if (primary?.score != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MobileEyebrow(
+                            "PRIMARY SCORE",
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "快照 $snapshotDate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        primary.boardName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                scoreValueLabel(primary),
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.Black,
+                                fontFamily = FontFamily.Monospace,
+                                color = scoreColor(primary.score, primary.scoreMin, primary.scoreMax),
+                                maxLines = 2,
+                            )
+                            primaryContext.takeIf { it.isNotBlank() }?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                            ) {
+                                Text(
+                                    if (primary.rank > 0) "#${primary.rank}" else "未上榜",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    maxLines = 1,
+                                )
+                            }
+                            Text(
+                                rankSampleLabel(primary),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                    ScoreBar(
+                        score = primary.score,
+                        minScore = primary.scoreMin,
+                        maxScore = primary.scoreMax,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 8.dp,
+                    )
+                }
+            } else {
+                Text(
+                    "暂无可核验的分数",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "模型资料与来源记录仍可查看，未获取的字段不会补零。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ProfileStat("$abilityCount", "收录榜", Modifier.weight(1f))
+                ProfileStat("${sources.size}", "来源", Modifier.weight(1f))
+                ProfileStat(best?.rank?.takeIf { it > 0 }?.let { "#$it" } ?: "—", "最佳名次", Modifier.weight(1f))
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 ModelFact(
@@ -436,7 +553,7 @@ private fun ModelProfileCard(
                 )
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 ModelFact(
@@ -451,46 +568,77 @@ private fun ModelProfileCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CompactCount("收录", "$scoreCount 项", Modifier.weight(1f))
-                CompactCount("来源", "$sourceCount 个", Modifier.weight(1f))
-                dateUrl?.let {
-                    TextButton(
-                        onClick = { openUrl(context, it) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            "日期出处",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+
+            if (sources.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Text(
+                    "来源覆盖",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    sources.forEach { source ->
+                        SourceBadge(
+                            sourceId = source.id,
+                            count = source.scores.size,
+                            selected = source.id == primary?.board?.sourceId,
                         )
                     }
                 }
             }
-            modelUrl?.let {
-                TextButton(
-                    onClick = { openUrl(context, it) },
-                    modifier = Modifier.fillMaxWidth(),
+
+            if (modelUrl != null || dateUrl != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        "打开模型来源记录",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    modelUrl?.let { url ->
+                        ProfileLink("模型来源记录", url, context)
+                    }
+                    dateUrl?.let { url ->
+                        ProfileLink("日期出处", url, context)
+                    }
                 }
             }
+
+            best?.let {
+                Text(
+                    "最佳名次来自 ${it.boardName}；它是本榜名次，不是跨来源统一排名。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ProfileStat(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -502,13 +650,8 @@ private fun ModelFact(
     emphasized: Boolean = false,
 ) {
     Column(
-        modifier = modifier
-            .background(
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
-                RoundedCornerShape(7.dp),
-            )
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             label,
@@ -529,158 +672,21 @@ private fun ModelFact(
 }
 
 @Composable
-private fun CompactCount(
+private fun ProfileLink(
     label: String,
-    value: String,
-    modifier: Modifier = Modifier,
+    url: String,
+    context: android.content.Context,
 ) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(1.dp),
-    ) {
-        Text(
-            value,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
+    TextButton(onClick = { openUrl(context, url) }) {
+        Icon(
+            Icons.AutoMirrored.Filled.OpenInNew,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
         )
+        Spacer(Modifier.width(5.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun PerformanceOverviewCard(
-    primary: ScoreDto?,
-    abilityCount: Int,
-    best: ScoreDto?,
-    generatedAt: String?,
-) {
-    AppCard(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            SectionHeader(
-                title = "核心成绩",
-                trailing = {
-                    Text(
-                        "快照 ${generatedAt?.take(10)?.ifBlank { null } ?: "未获取"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                },
-            )
-            if (primary?.score != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            primary.boardName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            formatScore(primary),
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Black,
-                            fontFamily = FontFamily.Monospace,
-                            color = scoreColor(primary.score, primary.scoreMin, primary.scoreMax),
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            detailRankLabel(primary.rank),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                ScoreBar(
-                    score = primary.score,
-                    minScore = primary.scoreMin,
-                    maxScore = primary.scoreMax,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 8.dp,
-                )
-            } else {
-                Text(
-                    "暂无可核验的分数",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "仍可查看模型资料、发布日期和来源记录。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PerformanceMetric("${abilityCount}", "榜单成绩", Modifier.weight(1f))
-                PerformanceMetric(
-                    best?.rank?.let { "#$it" } ?: "—",
-                    "单榜最高",
-                    Modifier.weight(1f),
-                )
-                PerformanceMetric(
-                    primary?.board?.metric?.unit?.takeIf { it.isNotBlank() } ?: "榜内",
-                    "计分口径",
-                    Modifier.weight(1f),
-                )
-            }
-            Text(
-                best?.let { "单榜最高名次来自 ${it.boardName}，不代表跨来源统一排名。" }
-                    ?: "名次与分数只在各自榜单和评测版本内有效。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PerformanceMetric(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            value,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }
@@ -828,6 +834,10 @@ private fun ScoreGroupCard(
     generatedAt: String?,
     context: android.content.Context,
 ) {
+    val sourceCount = scores
+        .map { it.board?.sourceId?.takeIf(String::isNotBlank) ?: boardSourceId(it.boardSlug) }
+        .distinct()
+        .size
     AppCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -838,7 +848,7 @@ private fun ScoreGroupCard(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "${scores.size} 个榜",
+                    "${scores.size} 个榜 · $sourceCount 源",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -950,19 +960,21 @@ private fun ScoreRow(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
-                if (usageScore(score)) usageScoreValue(score) else formatScore(score),
+                if (usageScore(score)) usageScoreValue(score) else scoreValueLabel(score),
                 style = MaterialTheme.typography.titleSmall,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 color = if (usageScore(score)) MaterialTheme.colorScheme.onSurface
                 else scoreColor(score.score, score.scoreMin, score.scoreMax),
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = TextAlign.End,
             )
             Text(
-                detailRankLabel(score.rank),
+                rankSampleLabel(score),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = TextAlign.End,
             )
             if (url != null) {
                 Icon(
@@ -1151,16 +1163,6 @@ private fun RelatedModelsCard(
             }
         }
     }
-}
-
-private fun formatScore(score: ScoreDto): String {
-    val value = score.score?.takeIf { it.isFinite() }?.let {
-        String.format(Locale.US, "%.1f", it)
-    } ?: return "—"
-    val ci = score.scoreCi?.takeIf { it.isFinite() }?.let {
-        " ±${String.format(Locale.US, "%.1f", it)}"
-    }.orEmpty()
-    return value + ci
 }
 
 private fun licenseLabel(value: String?): String = when (value?.trim()?.lowercase(Locale.ROOT)) {

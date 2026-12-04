@@ -124,6 +124,8 @@ class LocalSnapshotDataSource private constructor(
 
     fun boards(): List<BoardDto> = snapshot.boards
 
+    fun sources(): List<SnapshotSourceDto> = snapshot.sources
+
     fun historyByBoard(): Map<String, List<BoardHistoryDto>> = snapshot.historyByBoard.orEmpty()
 
     fun usageRanking(): UsageRankingDto? = snapshot.usageRanking

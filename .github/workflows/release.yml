@@ -2,11 +2,6 @@ name: Publish Android Release
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version already published to the signed update channel (e.g. 0.20.16)"
-        required: true
-        type: string
 
 permissions:
   contents: write
@@ -20,7 +15,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      RELEASE_VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +25,8 @@ jobs:
           python-version: "3.12"
       - name: Test release validation
         run: python -m unittest discover -s scripts/tests
+      - name: Resolve hard-coded app version
+        run: echo "RELEASE_VERSION=$(python scripts/prepare_release.py --print-version)" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,7 +40,17 @@ jobs:
         run: ./gradlew testReleaseUnitTest lintRelease --stacktrace
         working-directory: android
       - name: Prepare official signed assets
-        run: python scripts/prepare_release.py --version "$RELEASE_VERSION" --output dist/release
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous_tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [[ "$previous_tag" != v* ]]; then
+            echo "Latest public release is not a v-prefixed semantic version: $previous_tag"
+            exit 1
+          fi
+          python scripts/prepare_release.py \
+            --previous-version "${previous_tag#v}" \
+            --output dist/release
       - name: Verify APK identity and original signing certificate
         shell: bash
         run: |
