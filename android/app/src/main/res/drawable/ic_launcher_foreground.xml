@@ -8,13 +8,13 @@
         android:fillColor="#F7F9FF"
         android:pathData="M27,60a4,4 0,0 1,4 -4h8a4,4 0,0 1,4 4v23h-16z" />
     <path
-        android:fillColor="#A8B8FF"
+        android:fillColor="#67E3CF"
         android:pathData="M46,48a4,4 0,0 1,4 -4h8a4,4 0,0 1,4 4v35h-16z" />
     <path
         android:fillColor="#F7F9FF"
         android:pathData="M65,36a4,4 0,0 1,4 -4h8a4,4 0,0 1,4 4v47h-16z" />
     <path
-        android:fillColor="#C5D0FF"
+        android:fillColor="#A1F4E5"
         android:pathData="M24,86h60a2,2 0,0 1,0 4H24a2,2 0,0 1,0 -4z" />
     <path
         android:fillColor="#FFC66A"

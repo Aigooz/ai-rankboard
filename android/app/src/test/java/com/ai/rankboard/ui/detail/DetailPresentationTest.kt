@@ -40,9 +40,13 @@ class DetailPresentationTest {
         )
         assertEquals("82.4 ±1.2%", scoreValueLabel(score))
         assertEquals("#3 / 69 本榜", rankSampleLabel(score))
+        assertEquals(0.971f, rankPositionRatio(score)!!, 0.001f)
+        assertEquals("前 4%", rankPercentBandLabel(score))
         assertEquals("双轮通过率（%）", metricLabel(score))
         assertEquals("—", scoreValueLabel(score.copy(score = null)))
         assertEquals("名次未获取", rankSampleLabel(score.copy(rank = 0)))
+        assertNull(rankPositionRatio(score.copy(rank = 0)))
+        assertEquals("第 3 名", rankPercentBandLabel(score.copy(entryCount = 0)))
     }
     @Test fun metricLabelDoesNotRepeatTheSourceName() {
         val board = BoardDto(

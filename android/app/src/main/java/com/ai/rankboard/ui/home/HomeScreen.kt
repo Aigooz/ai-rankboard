@@ -378,14 +378,15 @@ private fun DimensionRail(
             items(HOME_TABS, key = { it.dimension }) { tab ->
                 val active = selected == tab.dimension
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (active) MaterialTheme.colorScheme.primary
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceContainerLowest,
-                    contentColor = if (active) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    border = if (active) null else BorderStroke(
+                    contentColor = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(
                         1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
                     ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -424,8 +425,12 @@ private fun FilterActionButton(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+        ),
         modifier = Modifier
             .size(width = 54.dp, height = 56.dp)
             .clickable(role = Role.Button, onClick = onClick),
@@ -971,13 +976,18 @@ private fun QuickChip(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(9.dp),
         color = when {
             dark && selected -> MaterialTheme.colorScheme.secondary
             dark -> MaterialTheme.colorScheme.primaryContainer
             selected -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
         },
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
+        ),
         modifier = modifier
             .heightIn(min = if (compact) 38.dp else 48.dp)
             .clickable(role = Role.Button, onClick = onClick),
@@ -997,7 +1007,7 @@ private fun QuickChip(
                     dark && selected -> MaterialTheme.colorScheme.onSecondary
                     dark -> MaterialTheme.colorScheme.onPrimaryContainer
                     selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
                 },
                 maxLines = if (compact) 3 else 2,
                 softWrap = true,

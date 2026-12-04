@@ -3,6 +3,7 @@ package com.ai.rankboard.ui.detail
 import com.ai.rankboard.data.ModelDetailDto
 import com.ai.rankboard.data.ScoreDto
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal fun detailRankLabel(rank: Int): String = if (rank > 0) "#$rank · 仅本榜" else "名次未获取"
 
@@ -10,6 +11,20 @@ internal fun rankSampleLabel(score: ScoreDto): String = when {
     score.rank <= 0 -> "名次未获取"
     score.entryCount > 0 -> "#${score.rank} / ${score.entryCount} 本榜"
     else -> "#${score.rank} · 仅本榜"
+}
+
+internal fun rankPositionRatio(score: ScoreDto): Float? {
+    if (score.rank <= 0 || score.entryCount <= 0) return null
+    return (1f - (score.rank - 1).toFloat() / score.entryCount).coerceIn(0.02f, 1f)
+}
+
+internal fun rankPercentBandLabel(score: ScoreDto): String = when {
+    score.rank <= 0 -> "名次未知"
+    score.entryCount <= 0 -> "第 ${score.rank} 名"
+    else -> {
+        val topPercent = (score.rank * 100.0 / score.entryCount).roundToInt().coerceIn(1, 100)
+        "前 $topPercent%"
+    }
 }
 
 internal fun scoreValueLabel(score: ScoreDto): String {

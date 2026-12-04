@@ -145,9 +145,13 @@ private fun SourceCoverageChip(
     val warning = source.failedBoardCount > 0 || source.staleBoardCount > 0
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (active) visual.color.copy(alpha = 0.16f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
-        border = if (active) BorderStroke(1.dp, visual.color.copy(alpha = 0.62f)) else null,
+        color = if (active) visual.color.copy(alpha = 0.2f)
+        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            1.dp,
+            if (active) visual.color.copy(alpha = 0.9f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
+        ),
         modifier = Modifier
             .heightIn(min = 36.dp)
             .clickable(

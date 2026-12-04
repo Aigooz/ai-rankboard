@@ -43,7 +43,7 @@ fun AppCard(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = androidx.compose.foundation.BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
         ),
         modifier = modifier,
     ) {
@@ -196,8 +196,8 @@ fun SearchField(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            focusedIndicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-            unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
+            focusedIndicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+            unfocusedIndicatorColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f),
         ),
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium,

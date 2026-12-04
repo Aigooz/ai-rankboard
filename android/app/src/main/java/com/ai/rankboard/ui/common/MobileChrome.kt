@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -195,24 +196,23 @@ fun HeaderIconAction(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     modifier: Modifier = Modifier,
 ) {
-    Box(
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
+        ),
         modifier = modifier
             .size(48.dp)
-            .clip(RoundedCornerShape(12.dp))
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
             ),
-        contentAlignment = Alignment.Center,
     ) {
         Box(
-            modifier = Modifier
-                .size(40.dp)
-                .background(
-                    color = containerColor,
-                    shape = RoundedCornerShape(10.dp),
-                ),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -265,14 +265,14 @@ fun RankboardSegmentedTab(
 ) {
     Surface(
         shape = RoundedCornerShape(9.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer
         else MaterialTheme.colorScheme.surfaceContainerLowest,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
         else MaterialTheme.colorScheme.onSurfaceVariant,
         border = BorderStroke(
             width = 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
         ),
         modifier = modifier
             .heightIn(min = minHeight)

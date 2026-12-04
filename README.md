@@ -11,7 +11,7 @@
 
 | 平台 | 入口与要求 |
 | --- | --- |
-| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；当前版本 **0.21.0** |
+| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；当前版本 **0.22.0** |
 | 网页 | [GitHub Pages](https://aigooz.github.io/ai-rankboard/)，现代浏览器直接使用 |
 | iOS | 提供 [源码](ios/) 和 [构建工作流](https://github.com/Aigooz/ai-rankboard/actions/workflows/ios.yml)，iOS 17+；产物未签名，不是可直接安装的正式版 |
 
@@ -21,6 +21,7 @@ GitHub Release 下载不畅时，可使用 [官方更新通道 APK](https://raw.
 
 ### 最近更新
 
+- **0.22.0**：Android 改为石墨底、玉石绿、琥珀与玫红数据层级，提升卡片和选中态对比；模型详情新增按榜内名次定位的能力地图、百分位位置尺、来源色标与完整分组成绩，价格使用独立琥珀信息块。严格 SemVer 从 `0.21.0` 升为 `0.22.0`，对应 `versionCode 22000`。
 - **0.21.0**：真实榜单扩展至 47 张、13 个来源，接入 BenchLM 9 个分类榜与 BenchLeader 指数；移除日期前的“发布”前缀，重做完整模型档案页，并修复筛选、标签和窄屏按键溢出。版本治理改为严格 SemVer，`versionCode` 由版本常量强制计算为 `21000`。
 - **0.20.36**：Android 重做冷灰、石墨、钴蓝与暖琥珀视觉体系，重绘桌面图标、启动页和深色主题；移除旧墨绿色块，并完成亮色、暗色和 320dp 窄屏布局验收。
 
