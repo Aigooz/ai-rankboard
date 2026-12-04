@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 final class AppUpdateStore: ObservableObject {
     static let defaultManifestURL = URL(
-        string: "https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-update.json"
+        string: "https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-update.json"
     )!
 
     @Published private(set) var update: AppUpdate?

@@ -31,7 +31,7 @@ class ReleaseTests(unittest.TestCase):
         self.manifest = {
             "versionCode": 21000,
             "versionName": "0.21.0",
-            "apkUrl": release.CHANNEL + "app-release.apk",
+            "apkUrl": release.LEGACY_CHANNEL + "app-release.apk",
             "sha256": hashlib.sha256(b"apk").hexdigest().upper(),
             "sizeBytes": 3,
         }
@@ -96,6 +96,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(
             release.validate_manifest(self.manifest, self.source),
             (21000, self.manifest["sha256"].lower(), 3),
+        )
+
+    def test_publishable_manifest_uses_product_repository_assets(self):
+        published = release.product_manifest(
+            {**self.manifest, "mirrorUrls": ["https://legacy.example/app.apk"]}
+        )
+        self.assertEqual(published["apkUrl"], release.PUBLIC_APK_URL)
+        self.assertEqual(published["mirrorUrls"], release.MIRROR_URLS)
+        self.assertEqual(
+            self.manifest["apkUrl"], release.LEGACY_CHANNEL + "app-release.apk"
         )
 
     def test_reject_invalid_manifest_fields(self):

@@ -4,8 +4,8 @@
 
 | 位置 | 用途 |
 | --- | --- |
-| [主仓库 Releases](https://github.com/Aigooz/ai-rankboard/releases) | 用户下载的正式签名 APK、校验和、更新清单 |
-| [更新通道仓库](https://github.com/Aigooz/ai-rankboard-updates) | 现有客户端使用的固定更新地址，必须保持兼容 |
+| [主仓库 Releases](https://github.com/Aigooz/ai-rankboard/releases) | 用户下载、客户端检查更新和镜像回退的正式入口 |
+| [旧签名暂存仓](https://github.com/Aigooz/ai-rankboard-updates) | 只用于迁移期的签名 APK 暂存，不再作为产品更新入口 |
 | Actions 构建产物 | CI 的未签名 APK，仅用于开发验证，不作为正式安装包 |
 
 Android 包名是 `com.ai.rankboard`。正式包必须继续使用原来的发布密钥，不能重新生成密钥替换；否则已有用户无法覆盖升级。私钥、密码、`keystore.properties` 不得提交 Git。现有正式签名证书的 SHA-256：
@@ -54,13 +54,15 @@ Windows 中文路径可能导致测试 worker 类路径异常。此时把 `andro
 
 单测和 lint 不能代替安装验收：在可用的 Android 设备上验证从上一正式版覆盖安装，收藏/设置保留，榜单、详情、数据同步和更新中心可用。无法使用设备时必须在发布说明中注明未完成真机验收。
 
-## 2. 更新兼容通道
+## 2. 迁移期签名暂存
 
-把签名后的 `app-release.apk` 与更新后的 `app-update.json` 放入更新通道仓库，**在同一个提交中上传**。清单的 `versionName`、`versionCode`、`sha256`、`sizeBytes` 必须对应 APK，保留已有 iOS 字段。不要更改现有用户使用的固定地址：
+把签名后的 `app-release.apk` 与更新后的 `app-update.json` 放入旧签名暂存仓，**在同一个提交中上传**。清单的 `versionName`、`versionCode`、`sha256`、`sizeBytes` 必须对应 APK，保留已有 iOS 字段。
+
+这个仓库只承担一次兼容桥接：已安装的旧版客户端仍会读取这里的固定清单；新版客户端改读产品仓的 `releases/latest/download/app-update.json`。发布脚本会在验证暂存包后，把清单中的 APK 地址改写为产品仓 Release 资源。等旧版用户完成升级后，旧暂存仓即可归档。
 
 ```text
-https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-update.json
-https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-release.apk
+https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-update.json
+https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk
 ```
 
 主仓库的 `leaderboards.json` 才是当前官方榜单数据通道，和应用安装包分开更新。
@@ -73,7 +75,7 @@ https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-release.a
 
 1. 从源码读取 `MAJOR.MINOR.PATCH` 并计算 `versionCode`。
 2. 对照 GitHub 当前最新正式版验证版本严格递增，并运行发布脚本单测、Android 单测和 lint。
-3. 下载官方更新清单及 APK，比对源码版本、文件大小和 SHA-256。
+3. 从旧签名暂存仓下载清单及 APK，比对源码版本、文件大小和 SHA-256，再把清单中的下载地址改写到产品仓 Release。
 4. 用 Android SDK 校验 APK 包名、版本、原发布证书及 zipalign。
 5. 创建指向本次源码提交的 `v<版本>` 标签和草稿 Release。
 6. 上传 `app-release.apk`、`SHA256SUMS`、`app-update.json`，全部成功后公开 Release。

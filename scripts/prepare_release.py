@@ -1,4 +1,4 @@
-"""Prepare GitHub Release assets from the existing signed update channel."""
+"""Prepare GitHub Release assets from the legacy signed staging channel."""
 
 import argparse
 import hashlib
@@ -12,7 +12,15 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
-CHANNEL = "https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/"
+LEGACY_CHANNEL = "https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/"
+PRODUCT_RELEASE_ASSET_BASE = (
+    "https://github.com/Aigooz/ai-rankboard/releases/latest/download/"
+)
+PUBLIC_APK_URL = PRODUCT_RELEASE_ASSET_BASE + "app-release.apk"
+MIRROR_URLS = [
+    "https://ghfast.top/" + PUBLIC_APK_URL,
+    "https://gh-proxy.com/" + PUBLIC_APK_URL,
+]
 ROOT = Path(__file__).resolve().parents[1]
 GRADLE_PATH = ROOT / "android/app/build.gradle.kts"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
@@ -142,9 +150,19 @@ def validate_manifest(manifest, source):
     size = manifest.get("sizeBytes")
     if type(size) is not int or not 0 < size <= 200_000_000:
         raise ValueError("APK size must be between 1 and 200000000 bytes")
-    if manifest.get("apkUrl") != CHANNEL + "app-release.apk":
+    if manifest.get("apkUrl") != LEGACY_CHANNEL + "app-release.apk":
         raise ValueError("APK must come from the official HTTPS update channel")
     return expected_code, sha.lower(), size
+
+
+def product_manifest(manifest):
+    """Return a manifest whose APK and mirrors live in the product repository."""
+    if not isinstance(manifest, dict):
+        raise ValueError("Update manifest must be an object")
+    published = dict(manifest)
+    published["apkUrl"] = PUBLIC_APK_URL
+    published["mirrorUrls"] = MIRROR_URLS
+    return published
 
 
 def verify_apk(path, sha, size):
@@ -196,11 +214,15 @@ def prepare(output, previous_version=None):
     manifest_path = output / "app-update.json.part"
     apk_path = output / "app-release.apk.part"
     try:
-        download(CHANNEL + "app-update.json", manifest_path, 1_000_000)
+        download(LEGACY_CHANNEL + "app-update.json", manifest_path, 1_000_000)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         code, sha, size = validate_manifest(manifest, source)
         download(manifest["apkUrl"], apk_path, size)
         verify_apk(apk_path, sha, size)
+        manifest_path.write_text(
+            json.dumps(product_manifest(manifest), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
         (output / "SHA256SUMS").write_text(f"{sha}  app-release.apk\n", encoding="ascii")
         notes = (
             f"## Android {source.name}\n\n{changes}\n\n"

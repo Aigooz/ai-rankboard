@@ -15,7 +15,7 @@
 | 网页 | [GitHub Pages](https://aigooz.github.io/ai-rankboard/)，现代浏览器直接使用 |
 | iOS | 提供 [源码](ios/) 和 [构建工作流](https://github.com/Aigooz/ai-rankboard/actions/workflows/ios.yml)，iOS 17+；产物未签名，不是可直接安装的正式版 |
 
-GitHub Release 下载不畅时，可使用 [官方更新通道 APK](https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-release.apk)。网页及下载服务受网络环境影响。
+GitHub Release 下载不畅时，可使用更新清单中的镜像地址；网页及下载服务受网络环境影响。
 
 安装时选择 `app-release.apk`，不是 GitHub 自动生成的 **Source code (zip)**。首次安装需要 Android 的“允许安装未知应用”授权。官方新版沿用原签名，可覆盖升级，无需先卸载旧版。
 
@@ -112,7 +112,7 @@ GitHub Release 下载不畅时，可使用 [官方更新通道 APK](https://raw.
 
 ## 常见问题
 
-**为什么以前在 GitHub 找不到安装包？** 之前安装包只放在独立更新通道，主仓库没有正式 Release。现在统一从本仓库 [Releases](https://github.com/Aigooz/ai-rankboard/releases) 下载；Actions 的未签名测试产物不作为正式安装包。
+**为什么以前在 GitHub 找不到安装包？** 之前安装包只放在独立更新通道，主仓库没有正式 Release。现在产品源码、更新清单和正式 APK 统一由本仓库 [Releases](https://github.com/Aigooz/ai-rankboard/releases) 提供；Actions 的未签名测试产物不作为正式安装包。
 
 **为什么没有更新通知？** 先在更新中心手动检查，确认通知总开关及分类权限；系统禁止后台运行或强行停止应用时，定时检查可能延后。关闭提醒不会关闭手动检查。已安装最新版时不会提示新版本。
 
