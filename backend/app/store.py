@@ -172,8 +172,8 @@ def save_board_data(
             conn.execute(
                 """INSERT INTO models(slug, display_name, vendor, params_b, license,
                        context_window, source_url, release_date, first_seen_at,
-                       updated_at, source_id, upstream_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       release_date_source_url, updated_at, source_id, upstream_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(slug) DO UPDATE SET
                        display_name=excluded.display_name,
                        vendor=COALESCE(excluded.vendor, models.vendor),
@@ -200,6 +200,13 @@ def save_board_data(
                            ELSE COALESCE(models.source_url, excluded.source_url)
                        END,
                        release_date=COALESCE(models.release_date, excluded.release_date),
+                       release_date_source_url=CASE
+                           WHEN models.release_date IS NULL OR models.release_date=''
+                           THEN excluded.release_date_source_url
+                           WHEN models.release_date=excluded.release_date
+                           THEN COALESCE(models.release_date_source_url, excluded.release_date_source_url)
+                           ELSE models.release_date_source_url
+                       END,
                        first_seen_at=COALESCE(models.first_seen_at, excluded.first_seen_at),
                        source_id=CASE
                            WHEN models.source_id IS NULL
@@ -246,12 +253,14 @@ def save_board_data(
                             AND COALESCE(models.context_window, '') IS COALESCE(excluded.context_window, '')
                             AND COALESCE(models.source_url, '') IS COALESCE(excluded.source_url, '')
                             AND COALESCE(models.release_date, '') IS COALESCE(excluded.release_date, '')
+                            AND COALESCE(models.release_date_source_url, '') IS COALESCE(excluded.release_date_source_url, '')
                             AND COALESCE(models.source_id, '') IS COALESCE(excluded.source_id, '')
                             AND COALESCE(models.upstream_id, '') IS COALESCE(excluded.upstream_id, '')
                            THEN models.updated_at ELSE excluded.updated_at END""",
                 (model_slug, display_name, row["vendor"], extract_params_b(row["name"]),
                  row["license"], row["context_window"], row["source_url"], row.get("release_date"),
-                 fetched_at, fetched_at, provenance_source, row.get("slug")),
+                 fetched_at, row.get("release_date_source_url"),
+                 fetched_at, provenance_source, row.get("slug")),
             )
             conn.execute(
                 """INSERT INTO scores(board_slug, model_slug, rank, score, score_ci, votes, price_in, price_out, currency, fetched_at)

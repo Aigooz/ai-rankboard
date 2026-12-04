@@ -8,6 +8,7 @@ import asyncio
 import json
 import math
 import re
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -30,6 +31,27 @@ TERMINAL_BENCH_SUBMISSIONS_API = (
 )
 OPENROUTER_RANKINGS_URL = "https://openrouter.ai/rankings"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+BENCHLM_URL = "https://benchlm.ai/"
+BENCHLEADER_URL = "https://www.benchleader.com/"
+BENCHLM_CATEGORY_KEYS = {
+    "agentic": "agentic",
+    "coding": "coding",
+    "reasoning": "reasoning",
+    "multimodalGrounded": "multimodal",
+    "knowledge": "knowledge",
+    "multilingual": "multilingual",
+    "instructionFollowing": "instruction",
+    "math": "math",
+}
+
+
+def _bench_text(cell) -> str:
+    return cell.get_text(" ", strip=True) if cell else ""
+
+
+def _first_number(text: str) -> float | None:
+    match = re.search(r"-?\d+(?:\.\d+)?", text.replace(",", ""))
+    return float(match.group()) if match else None
 
 
 def _percentage(value):
@@ -151,6 +173,338 @@ def _competition_rank(rows):
     if not rows:
         raise ValueError("source contains no valid scored entries")
     return rows
+
+
+def _score_0_100(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and 0 <= value <= 100 else None
+
+
+def _bench_license(value):
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    if normalized in {"open", "open weight", "open weights"}:
+        return "open"
+    if normalized in {"closed", "proprietary"}:
+        return "proprietary"
+    return value.strip() or None
+
+
+def _benchlm_source_date(value) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        return date.fromisoformat(text[:10]).isoformat()
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(text, "%B %d, %Y").date().isoformat()
+    except ValueError:
+        return None
+
+
+def parse_benchlm_models(payload) -> dict[str, dict]:
+    """Return explicit metadata keyed by BenchLM's canonical model key.
+
+    Release dates are accepted only as ISO calendar dates. The catalog is
+    supplementary evidence: a missing date is never replaced by a fetch time.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("BenchLM models: expected JSON object")
+    if payload.get("license") != "CC BY-NC 4.0":
+        raise ValueError("BenchLM models: unexpected or missing license")
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("BenchLM models: items are empty")
+    models: dict[str, dict] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("model")
+        source_key = item.get("canonicalModelKey") or item.get("slug")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(source_key, str) or not source_key.strip():
+            continue
+        slug = canonical_model_slug(name, source_key)
+        if not slug:
+            continue
+        release_date = item.get("releaseDate")
+        if not isinstance(release_date, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", release_date
+        ):
+            release_date = None
+        source_url = _public_http_url(item.get("url")) or BENCHLM_URL
+        context_window = item.get("contextWindow")
+        models[slug] = {
+            "slug": source_key.strip(),
+            "name": name.strip(),
+            "vendor": item.get("creator")
+            if isinstance(item.get("creator"), str)
+            else None,
+            "license": _bench_license(item.get("sourceType")),
+            "context_window": context_window.strip()
+            if isinstance(context_window, str) and context_window.strip()
+            else None,
+            "release_date": release_date,
+            "release_date_source_url": source_url if release_date else None,
+            "source_url": source_url,
+        }
+    if not models:
+        raise ValueError("BenchLM models: no valid model metadata")
+    return models
+
+
+def _parse_benchlm_row(item: dict) -> dict | None:
+    if item.get("rankingEligible") is not True:
+        return None
+    name = item.get("model")
+    slug = item.get("canonicalModelKey") or item.get("slug")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if not isinstance(slug, str) or not slug.strip():
+        return None
+    score_value = item.get("displayScore")
+    if score_value is None:
+        score_value = item.get("score")
+    score = _score_0_100(score_value)
+    rank_value = item.get("rank")
+    if score is None or isinstance(rank_value, bool) or not isinstance(rank_value, int):
+        return None
+    if rank_value <= 0:
+        return None
+    release_date = item.get("releaseDate") or item.get("release_date")
+    if not isinstance(release_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", release_date):
+        release_date = None
+    return {
+        "slug": slug.strip(),
+        "name": name.strip(),
+        "vendor": item.get("creator") if isinstance(item.get("creator"), str) else None,
+        "rank": rank_value,
+        "score": score,
+        "score_ci": None,
+        "votes": None,
+        "license": _bench_license(item.get("sourceType")),
+        "context_window": item.get("contextWindow")
+        if isinstance(item.get("contextWindow"), str)
+        and item["contextWindow"].strip()
+        else None,
+        "price_in": None,
+        "price_out": None,
+        "currency": "USD",
+        "release_date": release_date,
+        "release_date_source_url": _public_http_url(item.get("url"))
+        or BENCHLM_URL
+        if release_date
+        else None,
+        "source_url": _public_http_url(item.get("url")) or BENCHLM_URL,
+    }
+
+
+def parse_benchlm(
+    payload,
+    models_payload=None,
+) -> tuple[dict[str, list[dict]], str | None, str | None]:
+    """Parse BenchLM's documented JSON leaderboard and category exports.
+
+    The public payload is CC BY-NC 4.0 and names BenchLM as the attribution
+    source. Only ranking-eligible rows with an explicit rank and score are
+    retained. Category rows remain independent; no missing value becomes zero.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("BenchLM: expected JSON object")
+    if payload.get("license") != "CC BY-NC 4.0":
+        raise ValueError("BenchLM: unexpected or missing license")
+    if payload.get("rankingMode") != "bench-align-v5":
+        raise ValueError("BenchLM: unexpected ranking mode")
+    items = payload.get("items")
+    categories = payload.get("categories")
+    if not isinstance(items, list) or not items:
+        raise ValueError("BenchLM: overall rows are empty")
+    if not isinstance(categories, dict):
+        raise ValueError("BenchLM: category rows are missing")
+    boards = {
+        "overall": [
+            row for item in items
+            if isinstance(item, dict)
+            if (row := _parse_benchlm_row(item)) is not None
+        ],
+    }
+    for source_key, app_key in BENCHLM_CATEGORY_KEYS.items():
+        rows = categories.get(source_key)
+        if not isinstance(rows, list):
+            raise ValueError(f"BenchLM: category {source_key} is missing")
+        boards[app_key] = [
+            row for item in rows
+            if isinstance(item, dict)
+            if (row := _parse_benchlm_row(item)) is not None
+        ]
+        if not boards[app_key]:
+            raise ValueError(f"BenchLM: category {source_key} has no eligible scores")
+    if not boards["overall"]:
+        raise ValueError("BenchLM: no eligible overall rows")
+    if models_payload is not None:
+        try:
+            metadata = parse_benchlm_models(models_payload)
+        except ValueError:
+            # Metadata is supplemental; an optional catalog change must not
+            # invalidate the separately validated official score payload.
+            metadata = {}
+        for rows in boards.values():
+            for row in rows:
+                model = metadata.get(
+                    canonical_model_slug(str(row.get("name") or ""), str(row.get("slug") or ""))
+                )
+                if model is None:
+                    continue
+                if not row.get("release_date") and model.get("release_date"):
+                    row["release_date"] = model["release_date"]
+                    row["release_date_source_url"] = model["release_date_source_url"]
+                if not row.get("vendor") and model.get("vendor"):
+                    row["vendor"] = model["vendor"]
+                if not row.get("license") and model.get("license"):
+                    row["license"] = model["license"]
+                if not row.get("context_window") and model.get("context_window"):
+                    row["context_window"] = model["context_window"]
+    return (
+        boards,
+        str(payload.get("rankingMode")),
+        _benchlm_source_date(payload.get("sourceLastUpdated")),
+    )
+
+
+_BENCHLEADER_HEADER_ALIASES = {
+    "rank": ("#", "Rank"),
+    "model": ("Model",),
+    "score": ("Index",),
+    "context": ("Context",),
+    "released": ("Released",),
+    "last_measured": ("Last measured",),
+}
+_BENCHLEADER_CI_RE = re.compile(r"±\s*(\d+(?:\.\d+)?)")
+
+
+def _benchleader_header_label(cell) -> str:
+    # The visible sortable headers append arrows inside spans, while the
+    # underlying column identity remains the label before the arrow.
+    return re.sub(
+        r"\s*[↕↑↓]\s*$",
+        "",
+        cell.get_text(" ", strip=True),
+    ).strip()
+
+
+def _benchleader_date(value: str) -> str | None:
+    try:
+        parsed = date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def parse_benchleader(html: str) -> tuple[list[dict], str | None]:
+    """Parse BenchLeader's public SSR leaderboard.
+
+    The published index, context, release date and last-measured date are kept
+    as separate facts. Its displayed price is a blended 3:1 price and therefore
+    is not misrepresented as separate input/output token prices.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.find("table")
+    if table is None:
+        raise ValueError("BenchLeader: no table found")
+    header_row = table.find("thead")
+    header_row = header_row.find("tr") if header_row else None
+    if header_row is None:
+        raise ValueError("BenchLeader: missing table header")
+    header = {
+        _benchleader_header_label(cell): index
+        for index, cell in enumerate(header_row.find_all(["th", "td"]))
+    }
+    columns = {
+        key: next((header[name] for name in aliases if name in header), None)
+        for key, aliases in _BENCHLEADER_HEADER_ALIASES.items()
+    }
+    missing = [
+        key
+        for key in ("rank", "model", "score", "released")
+        if columns[key] is None
+    ]
+    if missing:
+        raise ValueError(f"BenchLeader: missing required columns: {', '.join(missing)}")
+    body = table.find("tbody")
+    if body is None:
+        raise ValueError("BenchLeader: missing table body")
+    rows = []
+    measured_dates = []
+    for tr in body.find_all("tr"):
+        cells = tr.find_all("td")
+        if len(cells) <= max(columns[key] for key in columns if columns[key] is not None):
+            raise ValueError("BenchLeader: malformed row")
+        rank = _first_number(_bench_text(cells[columns["rank"]]))
+        score = _first_number(_bench_text(cells[columns["score"]]))
+        if rank is None or rank <= 0 or not rank.is_integer():
+            raise ValueError("BenchLeader: invalid rank")
+        if score is None:
+            raise ValueError("BenchLeader: invalid index")
+        model_cell = cells[columns["model"]]
+        model_link = model_cell.find("a", href=re.compile(r"^/models/[^#?]+"))
+        name_node = model_cell.find("span", class_=re.compile(r"font-medium"))
+        if model_link is None or name_node is None:
+            raise ValueError("BenchLeader: model link or name missing")
+        name = name_node.get_text(" ", strip=True)
+        effort_node = model_cell.find("a", class_=re.compile(r"(?:^|\s)effort(?:\s|$)"))
+        effort = effort_node.get_text(" ", strip=True) if effort_node else ""
+        if effort:
+            name = f"{name} ({effort})"
+        vendor_node = model_cell.find(
+            "span",
+            class_=re.compile(r"(?:^|\s)hidden(?:\s|$)"),
+        )
+        vendor = (
+            vendor_node.get_text(" ", strip=True)
+            if vendor_node is not None and vendor_node.get_text(" ", strip=True)
+            else None
+        )
+        source_url = _public_http_url(BENCHLEADER_URL.rstrip("/") + model_link["href"])
+        release_date = _benchleader_date(_bench_text(cells[columns["released"]]))
+        if release_date is None:
+            raise ValueError(f"BenchLeader: invalid release date for {name}")
+        upstream_updated_at = None
+        if columns["last_measured"] is not None:
+            measured = _benchleader_date(
+                _bench_text(cells[columns["last_measured"]])
+            )
+            if measured:
+                measured_dates.append(measured)
+                upstream_updated_at = measured
+        ci_match = _BENCHLEADER_CI_RE.search(_bench_text(cells[columns["score"]]))
+        rows.append({
+            "name": name,
+            "slug": model_link["href"].split("#", 1)[0].rsplit("/", 1)[-1],
+            "vendor": vendor,
+            "score": score,
+            "rank": int(rank),
+            "score_ci": float(ci_match.group(1)) if ci_match else None,
+            "votes": None,
+            "license": None,
+            "context_window": _bench_text(cells[columns["context"]]) or None
+            if columns["context"] is not None
+            else None,
+            "price_in": None,
+            "price_out": None,
+            "currency": "USD",
+            "release_date": release_date,
+            "release_date_source_url": source_url,
+            "source_url": source_url,
+        })
+    if not rows:
+        raise ValueError("BenchLeader: no rows parsed")
+    return rows, max(measured_dates) if measured_dates else None
 
 
 def parse_aider_polyglot(text):
@@ -398,7 +752,27 @@ async def fetch_terminal_bench_submissions(client, fetch_json):
 
 _OPENROUTER_CAPTION = "Model rankings by tokens processed"
 _OPENROUTER_HEADER = ["Rank", "Model", "Author", "tokens processed", "Change"]
-_OPENROUTER_TOKEN_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Tt]\s+tokens\s*$")
+_OPENROUTER_TOKEN_RE = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*([TBM])\s+tokens?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _openrouter_name_key(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).replace("*", " ")
+    return " ".join(normalized.split()).casefold()
+
+
+def _openrouter_tokens_t(value: str) -> float | None:
+    match = _OPENROUTER_TOKEN_RE.fullmatch(value)
+    if match is None:
+        return None
+    amount = float(match.group(1))
+    multiplier = {"T": 1.0, "B": 0.001, "M": 0.000001}[match.group(2).upper()]
+    tokens_t = amount * multiplier
+    if not math.isfinite(tokens_t) or tokens_t <= 0:
+        return None
+    return tokens_t
 
 
 def _openrouter_json_ld(soup):
@@ -495,12 +869,9 @@ def _openrouter_table(soup):
         values = [cell.get_text(" ", strip=True) for cell in cells]
         if values[0] != str(expected_position):
             raise ValueError("OpenRouter: unexpected table position")
-        token_match = _OPENROUTER_TOKEN_RE.fullmatch(values[3])
-        if token_match is None:
+        tokens_t = _openrouter_tokens_t(values[3])
+        if tokens_t is None:
             raise ValueError("OpenRouter: invalid weekly token amount")
-        tokens_t = float(token_match.group(1))
-        if not math.isfinite(tokens_t) or tokens_t <= 0:
-            raise ValueError("OpenRouter: weekly token amount must be positive")
         parsed.append({
             "position": expected_position,
             "name": values[1],
@@ -534,11 +905,12 @@ def parse_openrouter_rankings(
     upstream_date = _openrouter_page_date(documents)
     items = _openrouter_items(documents)
     table_rows = _openrouter_table(soup)
-    for item, row in zip(items, table_rows):
-        if (
-            item["position"] != row["position"]
-            or item["name"] != row["name"]
-        ):
+    rows_by_name = {_openrouter_name_key(row["name"]): row for row in table_rows}
+    item_keys = {_openrouter_name_key(item["name"]) for item in items}
+    if len(rows_by_name) != 10 or set(rows_by_name) != item_keys:
+        raise ValueError("OpenRouter: JSON-LD and table rows differ")
+    for item, row in zip(items, [rows_by_name[_openrouter_name_key(item["name"])] for item in items]):
+        if item["position"] != row["position"]:
             raise ValueError("OpenRouter: JSON-LD and table rows differ")
 
     observed = today or datetime.now(timezone.utc).date()

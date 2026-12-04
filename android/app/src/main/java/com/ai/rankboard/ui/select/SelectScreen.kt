@@ -355,7 +355,9 @@ private fun ScenarioCard(
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
                             }
@@ -515,6 +517,9 @@ private fun SelectionRow(
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             if (!badge.isNullOrBlank()) {
                 Text(
@@ -625,6 +630,8 @@ private fun EmptyText(text: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(14.dp),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

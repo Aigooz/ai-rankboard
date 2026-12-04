@@ -1365,7 +1365,7 @@ function leaderboardTemplate() {
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>名次</th><th>模型</th><th>本榜成绩${currentMetric.unit ? `（${escapeAttr(currentMetric.unit)}）` : ""}</th><th>混合价 / 1M</th><th>上下文</th><th>发布</th><th>收藏 / 对比</th>
+                    <th>名次</th><th>模型</th><th>本榜成绩${currentMetric.unit ? `（${escapeAttr(currentMetric.unit)}）` : ""}</th><th>混合价 / 1M</th><th>上下文</th><th>日期</th><th>收藏 / 对比</th>
                   </tr>
                 </thead>
                 <tbody id="table-body">${tableRows(entries)}</tbody>
@@ -1643,7 +1643,7 @@ function tableRows(entries) {
             ${vendorIcon(entry.vendor)}
             <span class="model-info">
               <span class="model-name">${escapeHtml(entry.displayName)}</span>
-              <span class="model-vendor">${escapeHtml(entry.vendor || "未知厂商")}${entry.releaseDate ? ` · 发布 ${escapeHtml(formatDate(entry.releaseDate))}` : ""}</span>
+              <span class="model-vendor">${escapeHtml(entry.vendor || "未知厂商")}${entry.releaseDate ? ` · ${escapeHtml(formatDate(entry.releaseDate))}` : ""}</span>
             </span>
           </div>
         </td>
@@ -2757,7 +2757,7 @@ function formatDate(value) {
 
 function releaseDateLabel(value) {
   const text = String(value || "").trim();
-  return /^\d{4}-\d{2}-\d{2}/.test(text) ? `发布 ${text.slice(0, 10)}` : "发布日期待核实";
+  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : "发布日期待核实";
 }
 
 function formatNumber(value) {

@@ -4,7 +4,22 @@ import com.ai.rankboard.data.ModelDetailDto
 import com.ai.rankboard.data.ScoreDto
 import java.util.Locale
 
-internal fun detailRankLabel(rank: Int): String = if (rank > 0) "#$rank（仅本榜）" else "名次未获取"
+internal fun detailRankLabel(rank: Int): String = if (rank > 0) "#$rank · 仅本榜" else "名次未获取"
+
+internal data class ModelDisplayParts(
+    val name: String,
+    val strength: String?,
+)
+
+internal fun modelDisplayParts(displayName: String): ModelDisplayParts {
+    val match = Regex(
+        "\\s*\\((xhigh|high|medium|low|max|non-reasoning|reasoning)( with fallback)?\\)$",
+        RegexOption.IGNORE_CASE,
+    ).find(displayName) ?: return ModelDisplayParts(displayName, null)
+    val label = match.groupValues[1].replaceFirstChar { it.uppercase(Locale.ROOT) } +
+        if (match.groupValues[2].isNotBlank()) " + FB" else ""
+    return ModelDisplayParts(displayName.removeRange(match.range), label)
+}
 
 internal fun representativePricedScore(scores: List<ScoreDto>): ScoreDto? = scores
     .filter { it.priceIn != null || it.priceOut != null }
@@ -19,7 +34,17 @@ internal fun currencyLabel(currency: String?): String = when (currency?.trim()?.
 internal fun formatModelPrice(score: ScoreDto): String {
     fun price(value: Double?): String = value?.takeIf { it.isFinite() && it >= 0 }
         ?.let { String.format(Locale.US, "%.4f", it) } ?: "未获取"
-    return "输入 ${price(score.priceIn)} / 输出 ${price(score.priceOut)} ${currencyLabel(score.currency)} /百万tokens"
+    return "输入 ${price(score.priceIn)} / 输出 ${price(score.priceOut)} ${currencyLabel(score.currency)} / 百万 tokens"
+}
+
+internal fun formatUnitPrice(value: Double?, currency: String?): String {
+    if (value == null || !value.isFinite() || value < 0) return "未获取"
+    val prefix = when (currency?.trim()?.uppercase(Locale.ROOT)) {
+        "USD" -> "$"
+        "CNY", "RMB" -> "¥"
+        else -> currency?.trim()?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
+    }
+    return prefix + String.format(Locale.US, "%.2f", value)
 }
 
 internal fun estimatePrice(score: ScoreDto, inputText: String, outputText: String): String {
@@ -51,6 +76,35 @@ internal fun usageScoreValue(score: ScoreDto): String {
     } ?: return "使用量未获取"
     val unit = score.board?.metric?.unit?.takeIf { it.isNotBlank() } ?: "万亿 tokens/周"
     return "$value $unit"
+}
+
+internal fun abilityScores(scores: List<ScoreDto>): List<ScoreDto> = scores
+    .filterNot(::usageScore)
+    .sortedWith(
+        compareBy<ScoreDto>(
+            { detailDimensionOrder(it.dimension) },
+            { if (it.rank > 0) it.rank else Int.MAX_VALUE },
+            { it.boardName },
+        ),
+    )
+
+internal fun bestAbilityRank(scores: List<ScoreDto>): ScoreDto? = scores
+    .filter { !usageScore(it) && it.rank > 0 }
+    .minWithOrNull(compareBy<ScoreDto> { it.rank }.thenBy { it.boardName })
+
+private fun detailDimensionOrder(value: String): Int = when (value.lowercase(Locale.ROOT)) {
+    "overall" -> 0
+    "agent" -> 1
+    "coding" -> 2
+    "reasoning" -> 3
+    "math" -> 4
+    "knowledge" -> 5
+    "multimodal" -> 6
+    "instruction" -> 7
+    "analysis" -> 8
+    "writing" -> 9
+    "search" -> 10
+    else -> 20
 }
 
 internal fun detailSpecifications(model: ModelDetailDto): List<Pair<String, String?>> = listOf(

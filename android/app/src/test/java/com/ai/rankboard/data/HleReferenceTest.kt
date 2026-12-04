@@ -19,7 +19,7 @@ class HleReferenceTest {
         assertNotNull(sourceHttpUrl(reference.examples.first().sourceUrl))
         assertTrue(reference.licenseNotice!!.contains("勿公开分享"))
         assertTrue(reference.trainingWarning!!.contains("NEVER APPEAR IN TRAINING CORPORA"))
-        assertEquals(37, snapshot.boards.size)
+        assertEquals(47, snapshot.boards.size)
         assertEquals(8, snapshot.boards.count { it.scoreType == "livebench_v2" && !it.historical })
         assertEquals(8, snapshot.boards.count { it.scoreType == "livebench" && it.historical })
         assertTrue(snapshot.boards.all { snapshot.entriesByBoard[it.slug].orEmpty().isNotEmpty() })

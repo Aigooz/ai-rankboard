@@ -52,7 +52,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.waitForSelector('.board-info', {state:'attached'});
     const firstRow = await page.locator('.data-table tbody tr').first().boundingBox();
     assert.ok(firstRow && firstRow.y < 1000, 'first leaderboard row should be visible in the initial desktop viewport');
-    assert.ok(await page.locator('.data-table tbody tr').first().getByText(/^发布 \d{4}-\d{2}-\d{2}$/).count() > 0, 'leaderboard rows must show an explicit release date');
+    assert.ok(await page.locator('.data-table tbody tr').first().getByText(/^\d{4}-\d{2}-\d{2}$/).count() > 0, 'leaderboard rows must show an explicit release date');
     assert.equal(await page.locator('a[href="#/devices"]').count(), 0, 'hardware navigation must not exist');
     await page.goto('https://rankboard.test/#/devices');
     await page.locator('.data-table tbody tr').first().waitFor();

@@ -113,7 +113,7 @@ async def _refresh_source(
             error_count += 1
 
     usage_result = {"status": "skipped", "models": 0}
-    if source_id == "modelsage":
+    if source_id in {"modelsage", "artificial-analysis"}:
         usage_started = time.perf_counter()
         try:
             usage_ok = await refresh_usage()

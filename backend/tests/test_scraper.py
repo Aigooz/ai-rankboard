@@ -14,6 +14,7 @@ from app.scraper import (
     parse_livebench_board,
     parse_release_date,
     parse_swe_bench_board,
+    slugify,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -29,6 +30,10 @@ def load_livebench_fixtures():
 
 
 class ScraperRegressionTests(unittest.TestCase):
+    def test_slugify_keeps_model_plus_variants_distinct(self) -> None:
+        self.assertEqual(slugify("Command R"), "command-r")
+        self.assertEqual(slugify("Command R+"), "command-r-plus")
+
     def test_release_date_from_json_ld(self) -> None:
         html = """
         <html><body>

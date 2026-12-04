@@ -342,6 +342,18 @@ class OpenRouterRankingsTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_url"], "https://openrouter.ai/example/alpha")
         self.assertIsNone(rows[0]["context_window"])
 
+    def test_json_ld_identity_tolerates_display_marker_and_normalizes_units(self):
+        html = self.html.replace(
+            "<th>Beta</th>", "<th>Beta *</th>", 1
+        ).replace(
+            "<td>46.6T tokens</td>", "<td>46600B tokens</td>", 1
+        )
+        rows, _ = parse_openrouter_rankings(
+            html, today=date(2026, 11, 19)
+        )
+        self.assertEqual(rows[1]["name"], "Beta")
+        self.assertEqual(rows[1]["score"], 46.6)
+
     def test_rejects_structural_disagreement_and_duplicates(self):
         mutations = [
             self.html.replace(

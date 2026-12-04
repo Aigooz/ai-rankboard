@@ -6,6 +6,12 @@ data class SnapshotSourceDto(
     val id: String = "",
     val name: String = "",
     val url: String = "",
+    val retrievalVia: String? = null,
+    val license: String? = null,
+    val licenseUrl: String? = null,
+    val termsUrl: String? = null,
+    val attribution: String? = null,
+    val commercialUse: String? = null,
 )
 
 data class Snapshot(
@@ -76,6 +82,7 @@ data class BoardDto(
     val metric: BoardMetricDto? = null,
     val source: SnapshotSourceDto? = null,
     val evaluation: BoardEvaluationDto? = null,
+    @SerializedName("retrieval_via") val retrievalVia: String? = null,
     val release: String? = null,
     val historical: Boolean = false,
 )

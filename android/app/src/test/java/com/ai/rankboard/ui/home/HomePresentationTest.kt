@@ -17,9 +17,9 @@ class HomePresentationTest {
     }
 
     @Test
-    fun `release date label is explicit and never uses raw placeholder`() {
-        assertEquals("发布 2026-11-16", releaseDateLabel("2026-11-16"))
-        assertEquals("发布 2026-11-16", releaseDateLabel("2026-11-16T08:00:00+08:00"))
+    fun `release date is shown directly without a redundant prefix`() {
+        assertEquals("2026-11-16", releaseDateLabel("2026-11-16"))
+        assertEquals("2026-11-16", releaseDateLabel("2026-11-16T08:00:00+08:00"))
         assertEquals("发布日期待核实", releaseDateLabel(null))
         assertEquals("发布日期待核实", releaseDateLabel(""))
         assertEquals("发布日期待核实", releaseDateLabel("日期未提供"))

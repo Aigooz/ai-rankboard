@@ -105,6 +105,7 @@ def _parse_votes(text: str):
 
 def slugify(name: str) -> str:
     s = name.strip().lower()
+    s = s.replace("+", " plus ")
     s = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", s)
     return s.strip("-")
 
@@ -616,6 +617,59 @@ async def fetch_board(
                 "weekly_changes": {
                     row["slug"]: row["weekly_change"] for row in rows
                 }
+            },
+        )
+    if board.get("kind") == "benchlm_index":
+        from .config import BENCHLM_DATA_URL, BENCHLM_MODELS_URL
+        from .public_sources import parse_benchlm
+        cache_key = f"benchlm:{BENCHLM_DATA_URL}"
+        data = run_cache.get(cache_key) if run_cache is not None else None
+        if data is None:
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                payload = await fetch_json(client, BENCHLM_DATA_URL)
+                try:
+                    models_payload = await fetch_json(client, BENCHLM_MODELS_URL)
+                except Exception:  # noqa: BLE001
+                    # Dates are supplementary; the official score payload remains usable.
+                    models_payload = None
+            data = parse_benchlm(payload, models_payload)
+            if run_cache is not None:
+                run_cache[cache_key] = data
+        boards, evaluation_version, upstream_updated_at = data
+        category = board.get("category", "overall")
+        if category not in boards:
+            raise ValueError(f"BenchLM: unknown board category {category}")
+        return BoardFetchResult(
+            rows=boards[category],
+            evaluation_version=evaluation_version,
+            upstream_updated_at=upstream_updated_at,
+            metadata={
+                "attribution": "Data from BenchLM.ai",
+                "license": "CC BY-NC 4.0",
+                "licenseUrl": "https://creativecommons.org/licenses/by-nc/4.0/",
+                "sourceUrl": "https://benchlm.ai/",
+            },
+        )
+    if board.get("kind") == "benchleader_index":
+        from .config import BENCHLEADER_URL
+        from .public_sources import parse_benchleader
+        cache_key = f"benchleader:{BENCHLEADER_URL}"
+        data = run_cache.get(cache_key) if run_cache is not None else None
+        if data is None:
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                html = await fetch_html(client, BENCHLEADER_URL)
+            data = parse_benchleader(html)
+            if run_cache is not None:
+                run_cache[cache_key] = data
+        rows, upstream_updated_at = data
+        return BoardFetchResult(
+            rows=rows,
+            upstream_updated_at=upstream_updated_at,
+            evaluation_version="BenchLeader Index",
+            metadata={
+                "attribution": "Data from BenchLeader",
+                "sourceUrl": BENCHLEADER_URL,
+                "priceNote": "Blended 3 input : 1 output price is not mapped to input/output prices.",
             },
         )
     if board.get("kind") == "livebench":

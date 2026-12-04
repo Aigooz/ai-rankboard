@@ -4,6 +4,8 @@ AA = "aa_index"
 ARENA = "arena_elo"
 LIVEBENCH = "livebench"
 SWE_BENCH = "swe_bench"
+BENCHLM = "benchlm_index"
+BENCHLEADER = "benchleader_index"
 
 BOARDS = [
     {"slug": "overall", "name": "综合能力", "dimension": "overall", "score_type": AA, "path": "/leaderboards/overall"},
@@ -54,11 +56,50 @@ BOARDS.extend([
      "url": "https://openrouter.ai/rankings"},
 ])
 
+BOARDS.extend([
+    {"slug": "benchleader-index", "name": "BenchLeader 模型指数", "dimension": "overall",
+     "score_type": BENCHLEADER, "kind": "benchleader_index", "source_id": "benchleader",
+     "url": "https://www.benchleader.com/"},
+    {"slug": "benchlm-overall", "name": "BenchLM 综合指数", "dimension": "overall",
+     "score_type": BENCHLM, "kind": "benchlm_index", "source_id": "benchlm",
+     "category": "overall", "url": "https://benchlm.ai/"},
+    *[
+        {
+            "slug": "benchlm-" + slug,
+            "name": "BenchLM · " + name,
+            "dimension": dimension,
+            "score_type": BENCHLM,
+            "kind": "benchlm_index",
+            "source_id": "benchlm",
+            "category": slug,
+            "url": "https://benchlm.ai/",
+        }
+        for slug, name, dimension in [
+            ("agentic", "Agentic", "agent"),
+            ("coding", "Coding", "coding"),
+            ("reasoning", "Reasoning", "reasoning"),
+            ("multimodal", "Multimodal", "multimodal"),
+            ("knowledge", "Knowledge", "knowledge"),
+            ("multilingual", "Multilingual", "knowledge"),
+            ("instruction", "Instruction Following", "instruction"),
+            ("math", "Math", "math"),
+        ]
+    ],
+])
+
 for board in BOARDS:
     if board.get("kind") == LIVEBENCH:
         board["name"] = board["name"].replace("LiveBench ", "LiveBench 1.0 历史 · ")
         board["historical"] = True
         board["url"] = "https://livebench.ai/#/release/2026-06-25"
+
+for board in BOARDS:
+    if board.get("score_type") == AA:
+        board["url"] = "https://artificialanalysis.ai/"
+        board["retrieval_via"] = "ModelSage"
+    elif board.get("score_type") == ARENA:
+        board["url"] = "https://arena.ai/"
+        board["retrieval_via"] = "ModelSage"
 
 for slug, name, dimension, category in [
     ("overall", "综合", "overall", "*"),
@@ -85,10 +126,14 @@ _SOURCE_BY_KIND = {
     "bfcl": "bfcl",
     "terminal_bench": "terminal_bench",
     "openrouter_usage": "openrouter",
+    "benchlm_index": "benchlm",
+    "benchleader_index": "benchleader",
 }
 _SOURCE_BY_SCORE_TYPE = {
-    "aa_index": "modelsage",
-    "arena_elo": "modelsage",
+    "aa_index": "artificial-analysis",
+    "arena_elo": "arena",
+    "benchlm_index": "benchlm",
+    "benchleader_index": "benchleader",
 }
 
 

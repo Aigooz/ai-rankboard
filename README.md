@@ -3,7 +3,7 @@
 [![CI](https://github.com/Aigooz/ai-rankboard/actions/workflows/ci.yml/badge.svg)](https://github.com/Aigooz/ai-rankboard/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Aigooz/ai-rankboard)](https://github.com/Aigooz/ai-rankboard/releases/latest)
 
-聚合 ModelSage、Arena、LiveBench、SWE-bench、BFCL、Terminal-Bench 与 OpenRouter 使用趋势的 AI 模型榜单，提供模型详情、能力可视化、趋势、选型与对比。Android 离线优先，网页无需安装。
+聚合 Artificial Analysis、Arena、LiveBench、BenchLM、BenchLeader、SWE-bench、BFCL、Terminal-Bench 与 OpenRouter 使用趋势的 AI 模型榜单，提供模型档案、发布日期、能力可视化、趋势、选型与对比。Android 离线优先，网页无需安装。
 
 **[下载 Android 安装包](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)** · **[打开网页版](https://aigooz.github.io/ai-rankboard/)** · [全部版本](https://github.com/Aigooz/ai-rankboard/releases) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/Aigooz/ai-rankboard/issues)
 
@@ -11,7 +11,7 @@
 
 | 平台 | 入口与要求 |
 | --- | --- |
-| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；当前版本 **0.20.36** |
+| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；当前版本 **0.20.37** |
 | 网页 | [GitHub Pages](https://aigooz.github.io/ai-rankboard/)，现代浏览器直接使用 |
 | iOS | 提供 [源码](ios/) 和 [构建工作流](https://github.com/Aigooz/ai-rankboard/actions/workflows/ios.yml)，iOS 17+；产物未签名，不是可直接安装的正式版 |
 
@@ -20,6 +20,8 @@ GitHub Release 下载不畅时，可使用 [官方更新通道 APK](https://raw.
 安装时选择 `app-release.apk`，不是 GitHub 自动生成的 **Source code (zip)**。首次安装需要 Android 的“允许安装未知应用”授权。官方新版沿用原签名，可覆盖升级，无需先卸载旧版。
 
 ### 最近更新
+
+- **0.20.37**：真实榜单扩展至 47 张、13 个来源，接入 BenchLM 9 个分类榜与 BenchLeader 指数；移除日期前的“发布”前缀，重做完整模型档案页，并修复筛选、标签和窄屏按键溢出。
 
 - **0.20.36**：Android 重做冷灰、石墨、钴蓝与暖琥珀视觉体系，重绘桌面图标、启动页和深色主题；移除旧墨绿色块，并完成亮色、暗色和 320dp 窄屏布局验收。
 
@@ -79,7 +81,7 @@ GitHub Release 下载不畅时，可使用 [官方更新通道 APK](https://raw.
 
 ## 数据与更新
 
-当前后端注册 **37 个榜单**，包括 **8 个榜单抓取来源**，并另保留 Humanity's Last Exam（HLE）参考资料源：ModelSage/Arena 相关 12 个、LiveBench 2.0 当前题集 8 个及 1.0 历史题集 8 个、SWE-bench 3 个、Aider Polyglot 1 个、EvalPlus 2 个、BFCL 1 个、Terminal-Bench 4.1 1 个、OpenRouter 使用趋势 1 个。LiveBench 2.0 每轮从官网发现当前 release，使用该版本官方权重；未知结构不会切回旧题集冒充新数据。1.0、Aider、EvalPlus 等固定或可能长期未更新的榜仅作独立参考。OpenRouter 仅在“趋势”展示平台周 token 用量，不代表模型能力、质量、市场份额或全球调用量。各来源不混合分数生成统一排名。本站不是评测机构官方客户端；商用前请确认上游条款。
+当前后端注册 **47 个榜单**、**13 个来源**：Artificial Analysis 5 个、Arena 7 个、LiveBench 2.0 当前题集 8 个及 1.0 历史题集 8 个、BenchLM 综合与 8 个分类、BenchLeader 1 个、SWE-bench 3 个、Aider Polyglot 1 个、EvalPlus 2 个、BFCL 1 个、Terminal-Bench 4.1 1 个、OpenRouter 使用趋势 1 个；另保留 Humanity's Last Exam（HLE）参考资料源。AA/Arena 当前经 ModelSage 镜像读取，界面会同时标明上游身份与镜像关系。LiveBench 2.0 每轮从官网发现当前 release，使用该版本官方权重；未知结构不会切回旧题集冒充新数据。OpenRouter 仅在“趋势”展示平台周 token 用量，不代表模型能力、质量、市场份额或全球调用量。各来源不混合分数生成统一排名。本站不是评测机构官方客户端；商用前请确认上游条款。
 
 模型发布日期仅采用上游模型页明确提供的 `releaseDate` 或可核验的同一来源证据。同一基础型号的多个推理配置只有在所有已知日期一致时才安全继承；来源冲突、只有目录发现时间或日期无法确认时保持“发布日期待核实”。例如 Qwen4 Max 及其 xHigh 配置均显示 `2026-11-16`，出处保留在模型详情。抓取时间、首次发现时间和发布日期是三个独立概念，前端不会用前两者冒充发布日期。详细边界见 [数据来源说明](docs/DATA_SOURCES.md)。
 

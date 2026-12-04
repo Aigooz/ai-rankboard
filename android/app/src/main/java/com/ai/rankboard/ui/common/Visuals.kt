@@ -51,7 +51,7 @@ fun sourceVisual(sourceId: String): SourceVisual {
         id == "benchlm" || id == "benchlm.ai" ->
             SourceVisual("BenchLM.ai", "BM", Color(0xFF2563EB))
         id == "benchleader" || id == "benchleader.ai" ->
-            SourceVisual("BenchLeader", "BL", Color(0xFFBE185D))
+            SourceVisual("BenchLeader", "BL", Color(0xFF9D2C67))
         id == "vals" || id == "vals.ai" -> SourceVisual("Vals", "VS", Color(0xFF1B5E20))
         id == "arena" || id == "lmarena" -> SourceVisual("Arena", "AR", Color(0xFF111827))
         id == "openrouter" -> SourceVisual("OpenRouter", "OR", Color(0xFF0EA5E9))
@@ -67,7 +67,9 @@ fun boardSourceId(boardSlug: String, fallback: String = "modelsage"): String = w
     boardSlug.startsWith("bfcl") -> "bfcl"
     boardSlug.startsWith("terminal-bench") -> "terminal_bench"
     boardSlug.startsWith("swe-bench") -> "swebench"
-    boardSlug.startsWith("arena") -> "modelsage"
+    boardSlug.startsWith("arena") -> "arena"
+    boardSlug.startsWith("benchlm-") -> "benchlm"
+    boardSlug == "benchleader-index" -> "benchleader"
     boardSlug == "openrouter-weekly-usage" -> "openrouter"
     else -> fallback
 }

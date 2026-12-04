@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -395,6 +398,9 @@ private fun DimensionRail(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 148.dp),
                         )
                     }
                 }
@@ -869,36 +875,69 @@ private fun QuickChipsRow(
     modifier: Modifier = Modifier,
     dark: Boolean = false,
 ) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier,
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         if (state.tab in Periods.supported) {
-            items(state.periodOptions, key = { "period-" + it.id }) { option ->
-                QuickChip(
-                    label = "${option.label} · ${option.count}",
-                    selected = state.period == option.id,
-                    onClick = { onPeriod(option.id) },
-                    dark = dark,
-                )
+            Text(
+                "统计周期",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(state.periodOptions, key = { it.id }) { option ->
+                    QuickChip(
+                        label = "${option.label} · ${option.count}",
+                        selected = state.period == option.id,
+                        onClick = { onPeriod(option.id) },
+                        dark = dark,
+                    )
+                }
             }
         } else {
-            items(state.boardsForTab, key = { it.slug }) { board ->
-                QuickChip(
-                    label = board.name,
-                    selected = state.selectedBoard == board.slug,
-                    onClick = { onBoard(board.slug) },
-                    dark = dark,
-                )
+            Text(
+                "切换榜单",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(state.boardsForTab, key = { it.slug }) { board ->
+                    QuickChip(
+                        label = board.name,
+                        selected = state.selectedBoard == board.slug,
+                        onClick = { onBoard(board.slug) },
+                        dark = dark,
+                    )
+                }
             }
         }
-        items(SORT_OPTIONS, key = { "sort-" + it.first }) { (key, label) ->
-            QuickChip(
-                label = label,
-                selected = state.sort == key,
-                onClick = { onSort(key) },
-                dark = dark,
-            )
+        Text(
+            "排序",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SORT_OPTIONS.forEach { (key, label) ->
+                QuickChip(
+                    label = when (key) {
+                        "rank" -> "排名"
+                        "score" -> "得分"
+                        "updated" -> "抓取时间"
+                        else -> label
+                    },
+                    selected = state.sort == key,
+                    onClick = { onSort(key) },
+                    dark = dark,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -909,6 +948,7 @@ private fun QuickChip(
     selected: Boolean,
     onClick: () -> Unit,
     dark: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -918,7 +958,7 @@ private fun QuickChip(
             selected -> MaterialTheme.colorScheme.primaryContainer
             else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.48f)
         },
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
@@ -939,6 +979,9 @@ private fun QuickChip(
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp),
             )
         }
     }
@@ -1182,6 +1225,7 @@ private fun FilterSummaryBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilterSheet(
     state: HomeUiState,
@@ -1203,112 +1247,139 @@ private fun FilterSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "筛选",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
             val activeCount = state.activeFilterCount()
-            if (activeCount > 0) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = "已选 $activeCount 项",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(end = 8.dp),
+                    text = "筛选",
+                    style = MaterialTheme.typography.titleMedium,
                 )
+                if (activeCount > 0) {
+                    Text(
+                        text = "已选 $activeCount 项",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             TextButton(onClick = onClear) {
                 Text("清除筛选")
             }
         }
         FilterSection("排序") {
-            items(SORT_OPTIONS, key = { it.first }) { (key, label) ->
-                FilterChip(
+            SORT_OPTIONS.forEach { (key, label) ->
+                RankFilterChip(
                     selected = sort == key,
                     onClick = { onSelectSort(key) },
-                    label = { Text(label, maxLines = 1) },
+                    label = label,
+                    labelMaxWidth = 132.dp,
                 )
             }
         }
         if (state.tab in Periods.supported) {
             FilterSection("时间区间") {
-                items(state.periodOptions, key = { it.id }) { option ->
-                    FilterChip(
+                state.periodOptions.forEach { option ->
+                    RankFilterChip(
                         selected = state.period == option.id,
                         onClick = { onSelectPeriod(option.id) },
-                        label = { Text("${option.label} · ${option.count}", maxLines = 1) },
+                        label = "${option.label} · ${option.count}",
+                        labelMaxWidth = 170.dp,
                     )
                 }
             }
         } else {
             FilterSection("榜单") {
-                items(state.boardsForTab, key = { it.slug }) { board ->
-                    FilterChip(
+                state.boardsForTab.forEach { board ->
+                    RankFilterChip(
                         selected = state.selectedBoard == board.slug,
                         onClick = { onSelectBoard(board.slug) },
-                        label = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 250.dp)) },
+                        label = board.name,
+                        labelMaxWidth = 224.dp,
                     )
                 }
             }
         }
         FilterSection("模型归属") {
-            items(ModelRegion.entries, key = { it.name }) { region ->
-                FilterChip(
+            ModelRegion.entries.forEach { region ->
+                RankFilterChip(
                     selected = state.regionFilter == region,
                     onClick = { onSelectRegion(region) },
-                    label = { Text(region.label, maxLines = 1) },
+                    label = region.label,
+                    labelMaxWidth = 104.dp,
                 )
             }
         }
         if (state.vendorOptions.isNotEmpty()) {
             FilterSection("厂商", selectedCount = state.vendorFilter.size) {
-                item {
-                    FilterChip(
-                        selected = state.vendorFilter.isEmpty(),
-                        onClick = { state.vendorFilter.forEach(onSelectVendor) },
-                        label = { Text("全部") },
-                    )
-                }
-                items(state.vendorOptions, key = { it }) { vendor ->
-                    FilterChip(
+                RankFilterChip(
+                    selected = state.vendorFilter.isEmpty(),
+                    onClick = { state.vendorFilter.forEach(onSelectVendor) },
+                    label = "全部",
+                )
+                state.vendorOptions.forEach { vendor ->
+                    RankFilterChip(
                         selected = vendor in state.vendorFilter,
                         onClick = { onSelectVendor(vendor) },
-                        label = { Text(vendor, maxLines = 1) },
+                        label = vendor,
+                        labelMaxWidth = 180.dp,
                     )
                 }
             }
         }
         FilterSection("许可", selectedCount = state.licenseFilter.size) {
-            item {
-                FilterChip(
-                    selected = state.licenseFilter.isEmpty(),
-                    onClick = { state.licenseFilter.forEach(onSelectLicense) },
-                    label = { Text("全部") },
-                )
-            }
-            item {
-                FilterChip(
-                    selected = "open" in state.licenseFilter,
-                    onClick = { onSelectLicense("open") },
-                    label = { Text("开源") },
-                )
-            }
-            item {
-                FilterChip(
-                    selected = "proprietary" in state.licenseFilter,
-                    onClick = { onSelectLicense("proprietary") },
-                    label = { Text("商业") },
-                )
-            }
+            RankFilterChip(
+                selected = state.licenseFilter.isEmpty(),
+                onClick = { state.licenseFilter.forEach(onSelectLicense) },
+                label = "全部",
+            )
+            RankFilterChip(
+                selected = "open" in state.licenseFilter,
+                onClick = { onSelectLicense("open") },
+                label = "开源",
+            )
+            RankFilterChip(
+                selected = "proprietary" in state.licenseFilter,
+                onClick = { onSelectLicense("proprietary") },
+                label = "商业",
+            )
         }
     }
 }
 
 @Composable
+private fun RankFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    labelMaxWidth: androidx.compose.ui.unit.Dp = 232.dp,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Text(
+                text = label,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = labelMaxWidth),
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun FilterSection(
     title: String,
     selectedCount: Int = 0,
-    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -1318,7 +1389,11 @@ private fun FilterSection(
             color = if (selectedCount > 0) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             content()
         }
     }

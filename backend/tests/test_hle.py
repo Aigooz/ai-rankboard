@@ -24,13 +24,13 @@ class HleReferenceTests(unittest.TestCase):
         self.assertIn('勿公开分享', reference['licenseNotice'])
         self.assertLess(len(json.dumps(reference)), 6000)
 
-    def test_registry_has_37_boards_and_nine_source_records(self):
-        self.assertEqual(len(BOARDS), 37)
-        self.assertEqual(len(BOARD_BY_SLUG), 37)
+    def test_registry_has_47_boards_and_thirteen_source_records(self):
+        self.assertEqual(len(BOARDS), 47)
+        self.assertEqual(len(BOARD_BY_SLUG), 47)
         self.assertNotIn('hle-official-2025-04', BOARD_BY_SLUG)
         self.assertNotIn('hle-diamond-no-tools-high', BOARD_BY_SLUG)
         self.assertFalse(any(board['score_type'].startswith('hle') for board in BOARDS))
-        self.assertEqual(len(SOURCES), 9)
+        self.assertEqual(len(SOURCES), 13)
         self.assertEqual(next(source['name'] for source in SOURCES if source['id'] == 'hle'), 'CAIS / Scale AI')
         self.assertIn('openrouter', {source['id'] for source in SOURCES})
 
@@ -55,7 +55,7 @@ class HleReferenceTests(unittest.TestCase):
                 self.assertIn('old-hle-only', snapshot['models'])
                 self.assertFalse(snapshot['models']['old-hle-only']['has_scores'])
                 self.assertEqual(snapshot['benchmarkReferences']['hle']['canary'], HLE_CANARY)
-                self.assertEqual(len(snapshot['sources']), 9)
+                self.assertEqual(len(snapshot['sources']), 13)
                 # Older published snapshots must not resurrect removed HLE boards.
                 snapshot['boards'] = [{'slug': 'hle-diamond-no-tools-high', 'last_success_at': '2026-01-01'}]
                 snapshot['entriesByBoard'] = {'hle-diamond-no-tools-high': [{'slug': 'old-model'}]}

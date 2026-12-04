@@ -13,7 +13,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .boards import BOARD_BY_SLUG, LIVEBENCH
+from .boards import BOARD_BY_SLUG, LIVEBENCH, source_id_for_board
 from .db import get_conn, init_db
 from .model_identity import audit_model_identity, inherit_release_dates
 from .store import HISTORY_LIMIT, HISTORY_ENTRY_LIMIT, clean_model_name
@@ -32,7 +32,35 @@ SOURCE = {
 SOURCES = [
     {"id": "hle", "name": "CAIS / Scale AI", "url": "https://lastexam.ai/"},
     SOURCE,
+    {
+        "id": "artificial-analysis",
+        "name": "Artificial Analysis",
+        "url": "https://artificialanalysis.ai/",
+        "retrievalVia": "ModelSage",
+    },
+    {
+        "id": "arena",
+        "name": "Arena",
+        "url": "https://arena.ai/",
+        "retrievalVia": "ModelSage",
+    },
     {"id": "livebench", "name": "LiveBench", "url": "https://livebench.ai/"},
+    {
+        "id": "benchlm",
+        "name": "BenchLM",
+        "url": "https://benchlm.ai/",
+        "license": "CC BY-NC 4.0",
+        "licenseUrl": "https://creativecommons.org/licenses/by-nc/4.0/",
+        "termsUrl": "https://benchlm.ai/terms",
+        "attribution": "Data from BenchLM.ai",
+        "commercialUse": "Not permitted without a license from BenchLM",
+    },
+    {
+        "id": "benchleader",
+        "name": "BenchLeader",
+        "url": "https://www.benchleader.com/",
+        "attribution": "Data from BenchLeader",
+    },
     {"id": "swebench", "name": "SWE-bench", "url": "https://www.swebench.com"},
     {"id": "aider", "name": "Aider", "url": "https://aider.chat/docs/leaderboards/",
      "license": "Apache-2.0", "licenseUrl": "https://github.com/Aider-AI/aider/blob/main/LICENSE.txt"},
@@ -103,18 +131,6 @@ def build_snapshot() -> dict:
     # Direct CLI exports and tests can use a database created by an older
     # schema. Run the idempotent migrations before querying new columns.
     init_db()
-    board_source = {
-        "aa_index": "modelsage",
-        "arena_elo": "modelsage",
-        "livebench": "livebench",
-        "livebench_v2": "livebench",
-        "swe_bench": "swebench",
-        "aider_polyglot": "aider",
-        "evalplus": "evalplus",
-        "bfcl": "bfcl",
-        "terminal_bench": "terminal_bench",
-        "openrouter_usage": "openrouter",
-    }
     current_slugs = list(BOARD_BY_SLUG)
     placeholders = ",".join("?" for _ in current_slugs)
     with get_conn() as conn:
@@ -133,10 +149,10 @@ def build_snapshot() -> dict:
         boards = [
             {
                 **dict(row),
-                "source_id": board_source.get(row["score_type"], "modelsage"),
+                "source_id": source_id_for_board(BOARD_BY_SLUG[row["slug"]]),
                 **{
                     key: BOARD_BY_SLUG[row["slug"]][key]
-                    for key in ("kind", "category", "release", "historical")
+                    for key in ("kind", "category", "release", "historical", "retrieval_via")
                     if row["slug"] in BOARD_BY_SLUG and key in BOARD_BY_SLUG[row["slug"]]
                 },
             }
@@ -169,7 +185,11 @@ def build_snapshot() -> dict:
                 (item for item in SOURCES if item["id"] == board["source_id"]),
                 {"id": board["source_id"], "name": board["source_id"]},
             )
-            board["source"] = {**source, "url": board["url"]}
+            board["source"] = {
+                **source,
+                "url": board["url"],
+                "retrievalVia": board.get("retrieval_via"),
+            }
             version = board.pop("evaluation_version")
             upstream_updated_at = board.pop("upstream_updated_at")
             if "release" in board or board.get("kind") == "livebench_v2":

@@ -432,10 +432,10 @@ test('release dates are explicit and missing values are never replaced with fetc
     b: { slug: 'b', display_name: 'B', vendor: 'Lab' },
   };
   const run = ui(data);
-  assert.equal(run('releaseDateLabel("2026-11-16")'), '发布 2026-11-16');
+  assert.equal(run('releaseDateLabel("2026-11-16")'), '2026-11-16');
   assert.equal(run('releaseDateLabel(null)'), '发布日期待核实');
   const leaderboard = run('leaderboardTemplate()');
-  assert.match(leaderboard, /发布 2026-11-16/);
+  assert.match(leaderboard, /2026-11-16/);
   assert.match(leaderboard, /发布日期待核实/);
   assert.match(run('detailTemplate(modelDetail("b"))'), /发布日期待核实|资料未获取/);
   assert.doesNotMatch(run('detailTemplate(modelDetail("b"))'), /2026-12/);

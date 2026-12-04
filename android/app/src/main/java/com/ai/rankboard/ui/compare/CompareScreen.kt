@@ -197,7 +197,7 @@ private fun SelectorStrip(
                 RankboardSegmentedTab(
                     selected = isSelected,
                     onClick = { onSelect(option) },
-                    modifier = Modifier.width(segmentWidth),
+                    modifier = Modifier.widthIn(min = segmentWidth, max = 160.dp),
                     minHeight = 48.dp,
                 ) {
                     Text(
@@ -571,6 +571,8 @@ private fun ModelPickerSheet(
                             style = MaterialTheme.typography.labelMedium,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

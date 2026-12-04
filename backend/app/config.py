@@ -4,6 +4,9 @@ import secrets
 
 BASE_URL = "https://modelsage.cn"
 LIVEBENCH_URL = "https://livebench.ai"
+BENCHLM_DATA_URL = "https://benchlm.ai/data/leaderboard.json"
+BENCHLM_MODELS_URL = "https://benchlm.ai/data/models.json"
+BENCHLEADER_URL = "https://www.benchleader.com/"
 OPENROUTER_URL = "https://openrouter.ai"
 OPENROUTER_RANKINGS_URL = f"{OPENROUTER_URL}/rankings"
 OPENROUTER_MODELS_URL = f"{OPENROUTER_URL}/api/v1/models"

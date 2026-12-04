@@ -40,4 +40,32 @@ class DetailHierarchyTest {
         assertNull(specs.first { it.first == "发布日期" }.second)
         assertEquals(3, specs.count { it.second == null })
     }
+
+    @Test fun displayNameSeparatesReasoningStrengthWithoutChangingBaseName() {
+        assertEquals(
+            ModelDisplayParts("Claude Fable 5.2", "Max"),
+            modelDisplayParts("Claude Fable 5.2 (max)"),
+        )
+        assertEquals(
+            ModelDisplayParts("Qwen4-Max", "XHigh + FB"),
+            modelDisplayParts("Qwen4-Max (xHigh with fallback)"),
+        )
+        assertEquals(
+            ModelDisplayParts("Gemini 3 Pro", null),
+            modelDisplayParts("Gemini 3 Pro"),
+        )
+    }
+
+    @Test fun abilityRankingKeepsUsageSeparateAndOrdersDimensions() {
+        val usage = ScoreDto(
+            "openrouter-weekly-usage", "Usage", "usage", "openrouter_usage",
+            1, score = 99.0,
+        )
+        val coding = ScoreDto("coding", "Coding", "coding", "index", 7, score = 82.0)
+        val overall = ScoreDto("overall", "Overall", "overall", "index", 12, score = 80.0)
+
+        assertEquals(listOf(overall, coding), abilityScores(listOf(usage, coding, overall)))
+        assertEquals(coding, bestAbilityRank(listOf(usage, coding, overall)))
+        assertEquals(coding, bestAbilityRank(listOf(usage, coding)))
+    }
 }
