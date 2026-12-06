@@ -37,7 +37,9 @@ class AppUpdateWorker(
             }
             AppUpdateStatus.DOWNLOADED -> Result.success()
             AppUpdateStatus.UP_TO_DATE -> Result.success()
-            AppUpdateStatus.ERROR -> Result.retry()
+            AppUpdateStatus.ERROR -> {
+                if (result.retryable) Result.retry() else Result.failure()
+            }
         }
     }
 

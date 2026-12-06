@@ -2,6 +2,7 @@ package com.ai.rankboard.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -157,5 +158,23 @@ class SnapshotSourcesTest {
 
     @Test fun blankConfigurationYieldsNoCandidates() {
         assertTrue(snapshotSourceCandidates("   ").isEmpty())
+    }
+
+    @Test fun snapshotSourcesRequireSafeHttps() {
+        assertTrue(snapshotSourceCandidates("http://example.com/leaderboards.json").isEmpty())
+        assertTrue(snapshotSourceCandidates("https://user:pass@example.com/leaderboards.json").isEmpty())
+        assertNotNull(snapshotSourceUrlError("http://example.com/leaderboards.json"))
+        assertNull(snapshotSourceUrlError("https://example.com/leaderboards.json"))
+    }
+
+    @Test fun sourceIdentitySeparatesRevisionNamespaces() {
+        assertEquals(
+            "https://example.com/data/leaderboards.json?ref=main",
+            snapshotSourceIdentity("https://example.com/data/leaderboards.json?ref=main#section"),
+        )
+        assertFalse(
+            snapshotSourceIdentity("https://a.example/data.json") ==
+                snapshotSourceIdentity("https://b.example/data.json"),
+        )
     }
 }

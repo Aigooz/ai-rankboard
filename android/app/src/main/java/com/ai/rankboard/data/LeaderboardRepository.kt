@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.ai.rankboard.BuildConfig
+import androidx.room.withTransaction
+import java.util.concurrent.ConcurrentHashMap
 
 class LeaderboardRepository(
     private val local: LocalSnapshotDataSource,
@@ -13,7 +15,13 @@ class LeaderboardRepository(
     private val snapshotUrlProvider: () -> String = { BuildConfig.SNAPSHOT_URL },
 ) {
     private val dao get() = db.dao()
-    private val boardsCache = mutableMapOf<String, List<BoardDto>>()
+    private data class CachedBoards(
+        val identity: BoardCacheIdentity?,
+        val boards: List<BoardDto>,
+    )
+    private val boardsCache = ConcurrentHashMap<String, CachedBoards>()
+
+    private fun currentCacheIdentity(): BoardCacheIdentity? = snapshotStore?.snapshotCacheIdentity()
 
     fun boards(): List<BoardDto> = local.boards()
 
@@ -53,10 +61,20 @@ class LeaderboardRepository(
         }
     }
 
-    suspend fun boardsForDimension(dimension: String): List<BoardDto>? =
-        boardsCache.getOrPut(dimension) {
-            local.boardsForDimension(dimension)
-        }.ifEmpty { null }
+    suspend fun boardsForDimension(dimension: String): List<BoardDto>? {
+        val identity = currentCacheIdentity()
+        val cached = boardsCache[dimension]
+        if (cached != null && cached.identity == identity) {
+            return cached.boards.ifEmpty { null }
+        }
+        val boards = local.boardsForDimension(dimension)
+        // A background refresh may finish while boards are being read. Only
+        // publish the entry when the snapshot generation is still the same.
+        if (currentCacheIdentity() == identity) {
+            boardsCache[dimension] = CachedBoards(identity, boards)
+        }
+        return boards.ifEmpty { null }
+    }
 
     suspend fun page(
         boardSlug: String,
@@ -95,8 +113,11 @@ class LeaderboardRepository(
     suspend fun cachedEntries(boardSlug: String): List<CachedEntryEntity> = dao.cachedEntries(boardSlug)
 
     suspend fun saveEntries(boardSlug: String, entries: List<EntryDto>) {
-        dao.clearBoard(boardSlug)
-        dao.upsertEntries(entries.map { it.toCachedEntity(boardSlug) })
+        val cached = entries.map { it.toCachedEntity(boardSlug) }
+        db.withTransaction {
+            dao.clearBoard(boardSlug)
+            dao.upsertEntries(cached)
+        }
     }
 
     /** 翻页时只追加，不清空已有缓存，离线数据随浏览逐渐变全。 */

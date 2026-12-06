@@ -8,7 +8,14 @@ struct RankingsView: View {
     @State private var dimension = "overall"
     @State private var boardSlug = ""
 
-    private let dimensions = [
+    private struct DimensionOption: Identifiable {
+        let key: String
+        let label: String
+
+        var id: String { key }
+    }
+
+    private static let dimensionLabels = [
         "overall": "综合榜",
         "coding": "代码榜",
         "writing": "写作榜",
@@ -19,7 +26,19 @@ struct RankingsView: View {
         "value": "性价比榜",
         "math": "数学榜",
         "analysis": "数据分析榜",
+        "reasoning": "推理榜",
+        "instruction": "指令遵循榜",
+        "knowledge": "知识榜",
     ]
+
+    private var dimensions: [DimensionOption] {
+        let keys = Set(snapshot.boards.map(\.dimension))
+            .filter { !$0.isEmpty && $0 != "usage" }
+        return keys.map {
+            DimensionOption(key: $0, label: Self.dimensionLabels[$0] ?? $0)
+        }
+        .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
 
     private var boardsForDimension: [Board] {
         snapshot.boards
@@ -105,17 +124,13 @@ struct RankingsView: View {
                 await store.refresh()
             }
             .onAppear {
-                if boardSlug.isEmpty {
-                    boardSlug = boardsForDimension.first?.slug ?? ""
-                }
+                normalizeSelection()
             }
-            .onChange(of: dimension) { _, newValue in
+            .onChange(of: dimension) { _, _ in
                 boardSlug = boardsForDimension.first?.slug ?? ""
             }
             .onChange(of: snapshot.boards) { _, _ in
-                if boardsForDimension.first(where: { $0.slug == boardSlug }) == nil {
-                    boardSlug = boardsForDimension.first?.slug ?? ""
-                }
+                normalizeSelection()
             }
         }
     }
@@ -343,8 +358,8 @@ struct RankingsView: View {
     private var filterMenu: some View {
         Menu {
             Picker("维度", selection: $dimension) {
-                ForEach(dimensions.sorted { $0.value < $1.value }, id: \.key) { key, label in
-                    Text(label).tag(key)
+                ForEach(dimensions) { option in
+                    Text(option.label).tag(option.key)
                 }
             }
 
@@ -357,6 +372,16 @@ struct RankingsView: View {
             }
         } label: {
             Label("筛选", systemImage: "line.3.horizontal.decrease.circle")
+        }
+    }
+
+    private func normalizeSelection() {
+        if !usageOnly,
+           !dimensions.contains(where: { $0.key == dimension }) {
+            dimension = dimensions.first?.key ?? ""
+        }
+        if boardsForDimension.first(where: { $0.slug == boardSlug }) == nil {
+            boardSlug = boardsForDimension.first?.slug ?? ""
         }
     }
 

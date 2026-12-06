@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -96,9 +97,9 @@ def leaderboard_entries(
     offset: int = Query(0, ge=0),
 ):
     order = {
-        "rank": "s.rank ASC",
-        "score": "s.score DESC",
-        "updated": "s.fetched_at DESC",
+        "rank": "s.rank ASC, s.model_slug ASC",
+        "score": "s.score DESC, s.model_slug ASC",
+        "updated": "s.fetched_at DESC, s.model_slug ASC",
     }[sort]
     with get_conn() as conn:
         board = conn.execute("SELECT * FROM boards WHERE slug=?", (board_slug,)).fetchone()
@@ -153,7 +154,8 @@ def search_models(
                            s.votes, s.price_in, s.price_out, s.currency, s.fetched_at
                     FROM scores s JOIN boards b ON b.slug = s.board_slug
                     WHERE s.model_slug IN ({placeholders})
-                    ORDER BY b.dimension, b.name COLLATE NOCASE, s.rank""",
+                    ORDER BY b.dimension, b.name COLLATE NOCASE, s.rank,
+                             s.board_slug, s.model_slug""",
                 list(scores_by_model),
             ).fetchall()
             for row in score_rows:
@@ -180,14 +182,21 @@ def model_detail(model_slug: str):
             """SELECT s.board_slug, b.name AS board_name, b.dimension, b.score_type,
                       s.rank, s.score, s.score_ci, s.votes, s.price_in, s.price_out, s.currency, s.fetched_at
                FROM scores s JOIN boards b ON b.slug = s.board_slug
-               WHERE s.model_slug = ? ORDER BY b.dimension, s.rank""",
+               WHERE s.model_slug = ?
+               ORDER BY b.dimension, s.rank, s.board_slug, s.model_slug""",
             (model_slug,),
         ).fetchall()
     return {"model": dict(model), "scores": [dict(r) for r in scores]}
 
 
 def require_admin_token(x_admin_token: str | None) -> None:
-    if not ALLOW_UNAUTHENTICATED_REFRESH and x_admin_token != ADMIN_TOKEN:
+    if ALLOW_UNAUTHENTICATED_REFRESH:
+        return
+    supplied = (
+        x_admin_token if isinstance(x_admin_token, str) else ""
+    ).encode("utf-8")
+    expected = ADMIN_TOKEN.encode("utf-8")
+    if not hmac.compare_digest(supplied, expected):
         raise HTTPException(401, "invalid admin token")
 
 

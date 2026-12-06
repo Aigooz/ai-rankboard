@@ -16,6 +16,19 @@ class ApiSecurityTests(unittest.TestCase):
                 main.require_admin_token(None)
         self.assertEqual(captured.exception.status_code, 401)
 
+    def test_admin_token_uses_constant_time_comparison(self):
+        with patch.object(main, "ADMIN_TOKEN", "secret"), patch.object(
+            main, "ALLOW_UNAUTHENTICATED_REFRESH", False
+        ), patch.object(
+            main.hmac,
+            "compare_digest",
+            return_value=False,
+        ) as compare:
+            with self.assertRaises(HTTPException):
+                main.require_admin_token("presented")
+
+        compare.assert_called_once_with(b"presented", b"secret")
+
     def test_cors_origins_require_explicit_configuration(self):
         from app import config
 

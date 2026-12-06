@@ -19,6 +19,7 @@ from .model_identity import audit_model_identity, inherit_release_dates
 from .store import HISTORY_LIMIT, HISTORY_ENTRY_LIMIT, clean_model_name
 from .trust import health_info, metric_info
 from .benchmark_references import HLE_REFERENCE
+from .url_safety import public_http_url
 
 SCHEMA_VERSION = 3
 MANIFEST_SCHEMA_VERSION = 1
@@ -89,11 +90,13 @@ def _model_snapshot_item(row) -> dict:
         "params_b": row["params_b"],
         "license": row["license"],
         "context_window": row["context_window"],
-        "source_url": row["source_url"],
+        "source_url": public_http_url(row["source_url"]),
         "source_id": row["source_id"] if "source_id" in keys else None,
         "upstream_id": row["upstream_id"] if "upstream_id" in keys else None,
         "release_date": row["release_date"],
-        "release_date_source_url": row["release_date_source_url"],
+        "release_date_source_url": public_http_url(
+            row["release_date_source_url"]
+        ),
         "first_seen_at": first_seen_at,
         "firstSeenAt": first_seen_at,
         "catalog_source": catalog_source,
@@ -124,6 +127,7 @@ def identity_audit(
 def audit_records() -> list[dict]:
     """Load every model row, preserving duplicates the slug map would collapse."""
     with get_conn() as conn:
+        conn.execute("BEGIN")
         return [dict(row) for row in conn.execute("SELECT * FROM models").fetchall()]
 
 
@@ -134,6 +138,10 @@ def build_snapshot() -> dict:
     current_slugs = list(BOARD_BY_SLUG)
     placeholders = ",".join("?" for _ in current_slugs)
     with get_conn() as conn:
+        # Keep all multi-table reads on one SQLite snapshot. Without an
+        # explicit read transaction, a concurrent writer can make boards,
+        # models, scores, and history come from different versions.
+        conn.execute("BEGIN")
         rows = conn.execute(
             f"""
             SELECT slug, name, dimension, score_type, url, last_success_at,
@@ -487,18 +495,28 @@ def _read_existing_snapshot(path: Path) -> dict | None:
     return value if isinstance(value, dict) and value.get("schemaVersion") == 3 else None
 
 
-def _read_existing_bytes(paths: list[Path], snapshot: dict) -> bytes | None:
-    for path in paths:
-        if not path.is_file():
+def _published_context(snapshot: dict | None) -> dict:
+    if not snapshot:
+        return {}
+    boards = {}
+    for board in snapshot.get("boards", []):
+        slug = board.get("slug")
+        if not slug:
             continue
-        try:
-            data = path.read_bytes()
-            decoded = json.loads(data.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        if decoded == snapshot:
-            return data
-    return None
+        boards[slug] = {
+            key: board.get(key)
+            for key in (
+                "health",
+                "last_attempt_at",
+                "last_success_at",
+                "last_status",
+                "last_error",
+            )
+        }
+    return {
+        "boards": boards,
+        "dataStatus": snapshot.get("dataStatus"),
+    }
 
 
 def _same_core_snapshot(previous: dict | None, current: dict) -> bool:
@@ -540,8 +558,9 @@ def write_artifacts(
 ) -> dict:
     """Write the data snapshot, integrity files, manifest, and status.
 
-    If business data is unchanged, the existing main JSON bytes and generatedAt
-    are reused so clients can skip a needless download.
+    If business data and published health context are unchanged, the existing
+    main JSON bytes and generatedAt are reused so clients can skip a needless
+    download. Health or data-status changes always produce a new data artifact.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -560,12 +579,17 @@ def write_artifacts(
             fingerprint = previous["businessFingerprint"]
         snapshot["generatedAt"] = previous.get("generatedAt", snapshot["generatedAt"])
         snapshot["revision"] = previous.get("revision", 1)
-        snapshot["publishedAt"] = previous.get("publishedAt", snapshot["generatedAt"])
         snapshot["businessFingerprint"] = fingerprint
         snapshot["identityAudit"] = previous_audit or audit
-        data = _read_existing_bytes([data_path, path], previous)
-        if data is None:
+        if _published_context(previous) != _published_context(snapshot):
+            # Business bytes stay stable, but health/dataStatus are part of the
+            # portable snapshot and must not remain frozen at the last core
+            # revision.
+            snapshot["publishedAt"] = datetime.now(CST).isoformat(timespec="seconds")
             data = _snapshot_bytes(snapshot)
+        else:
+            snapshot["publishedAt"] = previous.get("publishedAt", snapshot["generatedAt"])
+            data = _snapshot_bytes(previous)
     else:
         snapshot["businessFingerprint"] = fingerprint
         snapshot["identityAudit"] = audit

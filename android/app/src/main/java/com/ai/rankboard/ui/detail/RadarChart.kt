@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -101,6 +103,12 @@ fun ScoreRadarChart(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(340.dp)
+                    .semantics {
+                        contentDescription = buildString {
+                            append("能力雷达图，")
+                            append(radarScores.joinToString("；") { "${axisLabel(it)} ${axisValue(it)}" })
+                        }
+                    }
                     .padding(top = 2.dp),
             ) {
                 val center = Offset(size.width / 2f, size.height / 2f)

@@ -53,6 +53,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,7 +112,7 @@ fun HomeScreen(
     ),
 ) {
     val state by vm.state.collectAsState()
-    var filterSheetOpen by remember { mutableStateOf(false) }
+    var filterSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -311,12 +312,23 @@ fun HomeScreen(
                     ) {
                         when {
                             state.loadingMore -> CircularProgressIndicator(Modifier.width(28.dp))
+                            state.loadMoreError != null -> TextButton(onClick = vm::loadMore) {
+                                Text(
+                                    state.loadMoreError.orEmpty(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             state.entries.size < state.total -> {
                                 LaunchedEffect(
                                     state.entries.size,
                                     state.selectedBoard,
                                     state.query,
                                     state.sort,
+                                    state.regionFilter,
+                                    state.vendorFilter,
+                                    state.licenseFilter,
+                                    state.total,
                                 ) {
                                     vm.loadMore()
                                 }
@@ -873,8 +885,8 @@ private fun weeklyChangeLabel(value: String?): String = when {
 private fun weeklyChangeColor(value: String?): Color = when {
     value.isNullOrBlank() -> MaterialTheme.colorScheme.onSurfaceVariant
     value.equals("new", ignoreCase = true) -> MaterialTheme.colorScheme.primary
-    value.startsWith("+") -> Color(0xFF15803D)
-    value.startsWith("-") -> Color(0xFFBE123C)
+    value.startsWith("+") -> MaterialTheme.colorScheme.primary
+    value.startsWith("-") -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 

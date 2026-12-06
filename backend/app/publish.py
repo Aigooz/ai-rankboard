@@ -10,16 +10,17 @@ import json
 import sys
 from pathlib import Path
 from datetime import date, datetime, timezone
-from urllib.parse import urlsplit
 
 from .service import refresh_all
 from .snapshot import build_snapshot, identity_audit, write_artifacts
 from .boards import BOARD_BY_SLUG, source_id_for_board
 from .db import get_conn, init_db
 from .store import (
+    restore_catalog_only_models,
     save_board_data, save_usage_trend, save_news_articles,
     HISTORY_LIMIT, HISTORY_ENTRY_LIMIT, safe_fetch_error,
 )
+from .url_safety import public_http_url
 
 
 def restore_baseline(output: Path) -> None:
@@ -120,10 +121,7 @@ def restore_baseline(output: Path) -> None:
                 # or Python's accepted compact ISO form.
                 if date.fromisoformat(release_date).isoformat() != release_date:
                     continue
-                url = urlsplit(source_url)
-                if (url.scheme not in ("http", "https") or not url.hostname
-                        or url.username is not None or url.password is not None
-                        or any(char.isspace() for char in source_url)):
+                if public_http_url(source_url) is None:
                     continue
             except ValueError:
                 continue
@@ -190,8 +188,17 @@ def canonical_snapshot_path(output: Path) -> Path:
     return Path(output).with_name("leaderboards.json")
 
 
+def _read_previous_snapshot(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) and value.get("schemaVersion") == 3 else None
+
+
 def publish(output: Path, *, include_release_dates: bool = True) -> dict:
     path = canonical_snapshot_path(output)
+    previous_snapshot = _read_previous_snapshot(path)
     restore_baseline(path)
     results = asyncio.run(refresh_all(include_release_dates=include_release_dates))
     ok = [
@@ -211,8 +218,14 @@ def publish(output: Path, *, include_release_dates: bool = True) -> dict:
         print("all sources failed; keeping previous snapshot")
         return {"published": False, "reason": "all_sources_failed", "results": results}
     catalog = results.get("catalog") or {}
+    catalog_restored = 0
     if catalog.get("status") != "ok":
         print("model catalog failed; publishing score boards with the previous catalog")
+        if previous_snapshot:
+            catalog_restored = restore_catalog_only_models(
+                previous_snapshot.get("models") or {},
+                catalog_source="openrouter",
+            )
     snapshot = build_snapshot()
     health = snapshot_health(path, snapshot)
     integrity_errors = {
@@ -264,6 +277,7 @@ def publish(output: Path, *, include_release_dates: bool = True) -> dict:
         "okBoards": len(ok),
         "failedBoards": failed,
         "catalogStatus": catalog.get("status", "unknown"),
+        "catalogRestored": catalog_restored,
         "health": health,
         "results": results,
     }

@@ -7,7 +7,12 @@ from unittest.mock import patch, AsyncMock
 
 from app import db
 from app.boards import BOARD_BY_SLUG
-from app.store import save_board_data, mark_board_error, HISTORY_LIMIT
+from app.store import (
+    HISTORY_LIMIT,
+    mark_board_error,
+    restore_catalog_only_models,
+    save_board_data,
+)
 from app.snapshot import build_snapshot
 from app.publish import restore_baseline
 from app.service import refresh_board
@@ -74,6 +79,154 @@ class TrustTests(unittest.TestCase):
             if item["slug"] == self.board["slug"]
         )
         self.assertEqual(board["health"]["latestAttemptStatus"], "error")
+
+    def test_single_row_and_large_drop_guards_preserve_previous_scores(self):
+        save_board_data(
+            self.board,
+            self.rows(10),
+            "2026-01-01T00:00:00+00:00",
+        )
+        original = build_snapshot()["entriesByBoard"][self.board["slug"]]
+
+        with self.assertRaisesRegex(ValueError, "one row"):
+            save_board_data(
+                self.board,
+                self.rows(1),
+                "2026-01-02T00:00:00+00:00",
+            )
+        self.assertEqual(
+            build_snapshot()["entriesByBoard"][self.board["slug"]],
+            original,
+        )
+
+        with self.assertRaisesRegex(ValueError, "incomplete leaderboard"):
+            save_board_data(
+                self.board,
+                self.rows(4),
+                "2026-01-03T00:00:00+00:00",
+            )
+        self.assertEqual(
+            build_snapshot()["entriesByBoard"][self.board["slug"]],
+            original,
+        )
+
+    def test_identity_conflict_does_not_silently_merge_upstream_rows(self):
+        save_board_data(
+            self.board,
+            self.rows(2),
+            "2026-01-01T00:00:00+00:00",
+        )
+        original = build_snapshot()["entriesByBoard"][self.board["slug"]]
+        conflicting = [
+            {
+                **self.rows(1)[0],
+                "name": "Example Model",
+                "slug": "vendor-a/example-model",
+                "rank": 1,
+            },
+            {
+                **self.rows(1)[0],
+                "name": "Example-Model",
+                "slug": "vendor-b/example-model",
+                "rank": 2,
+            },
+        ]
+
+        with self.assertRaisesRegex(ValueError, "upstream_id_conflict"):
+            save_board_data(
+                self.board,
+                conflicting,
+                "2026-01-02T00:00:00+00:00",
+            )
+        self.assertEqual(
+            build_snapshot()["entriesByBoard"][self.board["slug"]],
+            original,
+        )
+
+    def test_restore_catalog_only_models_keeps_provenance_and_safe_urls(self):
+        save_board_data(
+            self.board,
+            self.rows(1),
+            "2026-01-01T00:00:00+00:00",
+        )
+        restored = restore_catalog_only_models(
+            {
+                "catalog-safe": {
+                    "display_name": "Catalog Safe",
+                    "upstream_id": "vendor/catalog-safe",
+                    "source_url": "http://127.0.0.1/admin",
+                    "release_date": "2026-11-09",
+                    "release_date_source_url": (
+                        "https://benchlm.ai/models/catalog-safe"
+                    ),
+                    "catalog_source": "openrouter",
+                    "catalog_status": "active",
+                    "has_scores": False,
+                },
+                "catalog-invalid": {
+                    "display_name": "Catalog Invalid",
+                    "upstream_id": "vendor/catalog-invalid",
+                    "source_url": "javascript:alert(1)",
+                    "release_date": "2026-02-30",
+                    "release_date_source_url": "javascript:alert(1)",
+                    "catalog_source": "openrouter",
+                    "catalog_status": "active",
+                    "has_scores": False,
+                },
+                "model-0": {
+                    "display_name": "Existing",
+                    "upstream_id": "vendor/existing",
+                    "catalog_source": "openrouter",
+                    "catalog_status": "active",
+                    "has_scores": False,
+                },
+                "was-scored": {
+                    "display_name": "Was Scored",
+                    "upstream_id": "vendor/was-scored",
+                    "catalog_source": "openrouter",
+                    "catalog_status": "active",
+                    "has_scores": True,
+                },
+                "removed": {
+                    "display_name": "Removed",
+                    "upstream_id": "vendor/removed",
+                    "catalog_source": "openrouter",
+                    "catalog_status": "removed",
+                    "has_scores": False,
+                },
+            },
+            catalog_source="openrouter",
+        )
+
+        self.assertEqual(restored, 2)
+        with db.get_conn() as conn:
+            safe = conn.execute(
+                "SELECT * FROM models WHERE slug='catalog-safe'"
+            ).fetchone()
+            invalid = conn.execute(
+                "SELECT * FROM models WHERE slug='catalog-invalid'"
+            ).fetchone()
+            skipped = {
+                row["slug"]
+                for row in conn.execute(
+                    "SELECT slug FROM models WHERE slug IN "
+                    "('was-scored','removed')"
+                )
+            }
+        self.assertEqual(safe["source_id"], "openrouter")
+        self.assertEqual(safe["upstream_id"], "vendor/catalog-safe")
+        self.assertEqual(safe["catalog_source"], "openrouter")
+        self.assertEqual(safe["catalog_status"], "active")
+        self.assertIsNone(safe["source_url"])
+        self.assertEqual(safe["release_date"], "2026-11-09")
+        self.assertEqual(
+            safe["release_date_source_url"],
+            "https://benchlm.ai/models/catalog-safe",
+        )
+        self.assertIsNone(invalid["source_url"])
+        self.assertIsNone(invalid["release_date"])
+        self.assertIsNone(invalid["release_date_source_url"])
+        self.assertEqual(skipped, set())
 
     def test_empty_health_and_unknown_version_are_honest(self):
         health = health_info({}, [], datetime.now(timezone.utc))
@@ -420,6 +573,66 @@ class TrustTests(unittest.TestCase):
         audit.assert_called_once_with()
         write.assert_called_once_with(path, snapshot=snapshot, audit=audit.return_value)
         self.assertTrue(result["published"])
+
+    def test_publish_restores_previous_catalog_when_catalog_refresh_fails(self):
+        from app.publish import publish
+
+        path = db.DATA_DIR / "leaderboards.json"
+        previous_models = {
+            "catalog-only": {
+                "display_name": "Catalog Only",
+                "upstream_id": "vendor/catalog-only",
+                "catalog_source": "openrouter",
+                "catalog_status": "active",
+                "has_scores": False,
+            }
+        }
+        path.write_text(
+            json.dumps({
+                "schemaVersion": 3,
+                "models": previous_models,
+            }),
+            encoding="utf-8",
+        )
+        snapshot = {"boards": [], "dataStatus": {"status": "ok", "sources": []}}
+        with (
+            patch("app.publish.restore_baseline"),
+            patch(
+                "app.publish.refresh_all",
+                new=AsyncMock(return_value={
+                    "livebench-overall": {"status": "ok", "models": 1},
+                    "catalog": {"status": "error"},
+                }),
+            ),
+            patch(
+                "app.publish.restore_catalog_only_models",
+                return_value=1,
+            ) as restore,
+            patch("app.publish.build_snapshot", return_value=snapshot),
+            patch(
+                "app.publish.snapshot_health",
+                return_value={
+                    "boardsWithoutData": [],
+                    "sourcesWithoutData": [],
+                },
+            ),
+            patch("app.publish.identity_audit", return_value={"ok": True}),
+            patch(
+                "app.publish.write_artifacts",
+                return_value={
+                    "digest": "0" * 64,
+                    "revision": 1,
+                },
+            ),
+        ):
+            result = publish(path)
+
+        restore.assert_called_once_with(
+            previous_models,
+            catalog_source="openrouter",
+        )
+        self.assertTrue(result["published"])
+        self.assertEqual(result["catalogRestored"], 1)
 
     def test_publish_cli_exits_nonzero_when_refresh_fails(self):
         from unittest.mock import MagicMock

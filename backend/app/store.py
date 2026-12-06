@@ -2,19 +2,24 @@
 
 import json
 import re
+from datetime import date
 
 from .db import get_conn, now_iso
 from .model_identity import (
+    audit_model_identity,
     canonical_model_slug,
     normalize_upstream_id,
     strip_source_suffix,
 )
 from .scraper import _PARAMS_RE, BoardFetchResult
 from .config import LIVEBENCH_URL, SWE_BENCH_URL
+from .url_safety import public_http_url
 
 HISTORY_LIMIT = 12
 HISTORY_ENTRY_LIMIT = 100
 CODE_LIKE_NAME = re.compile(r"^[a-z0-9._-]+$", re.I)
+SINGLE_ROW_BASELINE = 3
+DROP_BASELINE_MIN = 10
 
 
 def safe_fetch_error(error: str) -> str:
@@ -47,6 +52,46 @@ def choose_display_name(existing: str, incoming: str) -> str:
     if len(existing) > len(incoming) and not CODE_LIKE_NAME.fullmatch(existing):
         return existing
     return incoming
+
+
+def _raise_identity_conflict(records: list[dict], source_id: str) -> None:
+    audit = audit_model_identity(records)
+    if audit.get("ok", False):
+        return
+    codes = sorted({conflict["code"] for conflict in audit.get("conflicts", [])})
+    raise ValueError(
+        f"model identity conflict in {source_id}: {', '.join(codes)}"
+    )
+
+
+def _audit_and_dedupe_board_rows(
+    rows: list[dict],
+    *,
+    source_id: str,
+) -> list[tuple[str, dict]]:
+    by_model: dict[str, dict] = {}
+    audit_records: list[dict] = []
+    for row in rows:
+        model_slug = canonical_model_slug(row["name"], row["slug"])
+        upstream_id = str(row.get("slug") or "").strip()
+        audit_records.append({
+            "slug": model_slug,
+            "display_name": row["name"],
+            "source_id": source_id,
+            "upstream_id": upstream_id,
+        })
+        current = by_model.get(model_slug)
+        if current is None:
+            by_model[model_slug] = row
+        elif len(row.get("name") or "") > len(current.get("name") or ""):
+            by_model[model_slug] = row
+    # Audit the complete incoming board before collapsing duplicate slugs. A
+    # different upstream/source is a provenance conflict, not a harmless alias.
+    _raise_identity_conflict(audit_records, source_id)
+    return sorted(
+        by_model.items(),
+        key=lambda item: (item[1]["rank"], item[1]["name"].casefold()),
+    )
 
 
 def upsert_board_meta(conn, board: dict) -> None:
@@ -93,30 +138,38 @@ def save_board_data(
 
     for row in rows:
         row["name"] = clean_model_name(row["name"])
+        row["source_url"] = public_http_url(row.get("source_url"))
+        row["release_date_source_url"] = public_http_url(
+            row.get("release_date_source_url")
+        )
 
-    # 名次可以不唯一；同一模型+配置=同一行。这样既保留官方并列，
-    # 又能折叠同一配置的重复记录（例如站点改名带来的两代残留）。
-    seen: set[str] = set()
-    by_model: dict[str, dict] = {}
-    for row in rows:
-        model_slug = canonical_model_slug(row["name"], row["slug"])
-        if model_slug in seen:
-            current = by_model[model_slug]
-            if len(row["name"] or "") > len(current["name"] or ""):
-                by_model[model_slug] = row
-            continue
-        seen.add(model_slug)
-        by_model[model_slug] = row
-
-    deduped = []
-    for model_slug in sorted(
-        by_model,
-        key=lambda slug: (by_model[slug]["rank"], by_model[slug]["name"].casefold()),
-    ):
-        row = by_model[model_slug]
-        deduped.append((model_slug, row))
+    provenance_source = source_id or board.get("source_id") or f"board:{board['slug']}"
+    # 名次可以不唯一；同一模型+配置=同一行。先审计完整行再折叠，
+    # 避免不同 upstream 被静默当成同一模型。
+    deduped = _audit_and_dedupe_board_rows(
+        rows,
+        source_id=provenance_source,
+    )
 
     with get_conn() as conn:
+        previous_count = conn.execute(
+            "SELECT COUNT(*) FROM scores WHERE board_slug=?",
+            (board["slug"],),
+        ).fetchone()[0]
+        incoming_count = len(deduped)
+        if previous_count >= SINGLE_ROW_BASELINE and incoming_count == 1:
+            raise ValueError(
+                f"board {board['slug']}: parsed one row against {previous_count}, "
+                "refusing to replace a complete leaderboard"
+            )
+        if (
+            previous_count >= DROP_BASELINE_MIN
+            and incoming_count < previous_count / 2
+        ):
+            raise ValueError(
+                f"board {board['slug']}: parsed {incoming_count} rows against "
+                f"{previous_count}, refusing a likely incomplete leaderboard"
+            )
         upsert_board_meta(conn, board)
         # Capture only observed successful fetches, never backfill invented history.
         weekly_changes = dict((row_metadata or {}).get("weekly_changes", {}))
@@ -330,6 +383,34 @@ def upsert_catalog_models(
     Models absent from a complete catalog payload are marked as removed rather
     than exposed as active forever.
     """
+    audit_records = []
+    for model in models:
+        upstream_id = str(
+            model.get("upstream_id")
+            or model.get("upstreamId")
+            or model.get("id")
+            or ""
+        ).strip()
+        display_name = str(
+            model.get("display_name")
+            or model.get("displayName")
+            or model.get("name")
+            or upstream_id
+        ).strip()
+        slug = str(
+            model.get("slug") or canonical_model_slug(display_name, upstream_id)
+        ).strip()
+        if not slug:
+            continue
+        audit_records.append({
+            "slug": slug,
+            "display_name": display_name,
+            "source_id": catalog_source,
+            "upstream_id": upstream_id,
+        })
+    if audit_records:
+        _raise_identity_conflict(audit_records, catalog_source)
+
     changed = 0
     with get_conn() as conn:
         seen_slugs: set[str] = set()
@@ -376,7 +457,7 @@ def upsert_catalog_models(
                 "params_b": model.get("params_b"),
                 "license": model.get("license"),
                 "context_window": model.get("context_window"),
-                "source_url": model.get("source_url"),
+                "source_url": public_http_url(model.get("source_url")),
                 "release_date": None,
                 "release_date_source_url": None,
                 "source_id": catalog_source,
@@ -495,6 +576,103 @@ def upsert_catalog_models(
         )
         changed += cursor.rowcount
     return changed
+
+
+def restore_catalog_only_models(
+    models: dict[str, dict],
+    *,
+    catalog_source: str,
+) -> int:
+    """Restore active catalog-only rows absent from the local database.
+
+    This is used only when the catalog fetch fails. Existing rows, including
+    scored rows, are never overwritten by the previous published snapshot.
+    """
+    restored = 0
+    restored_at = now_iso()
+    with get_conn() as conn:
+        for slug, model in models.items():
+            if not isinstance(slug, str) or not slug or not isinstance(model, dict):
+                continue
+            source = str(
+                model.get("catalog_source")
+                or model.get("catalogSource")
+                or ""
+            ).strip()
+            status = str(
+                model.get("catalog_status")
+                or model.get("catalogStatus")
+                or "active"
+            ).strip()
+            if source != catalog_source or status != "active":
+                continue
+            if model.get("has_scores") is True or model.get("hasScores") is True:
+                continue
+            if conn.execute("SELECT 1 FROM models WHERE slug=?", (slug,)).fetchone():
+                continue
+            display_name = str(
+                model.get("display_name")
+                or model.get("displayName")
+                or ""
+            ).strip()
+            upstream_id = str(
+                model.get("upstream_id")
+                or model.get("upstreamId")
+                or ""
+            ).strip()
+            if not display_name or not upstream_id:
+                continue
+            release_date = model.get("release_date")
+            try:
+                if (
+                    not isinstance(release_date, str)
+                    or date.fromisoformat(release_date).isoformat() != release_date
+                ):
+                    release_date = None
+            except ValueError:
+                release_date = None
+            release_source_url = (
+                public_http_url(model.get("release_date_source_url"))
+                if release_date
+                else None
+            )
+            first_seen_at = str(
+                model.get("first_seen_at")
+                or model.get("firstSeenAt")
+                or restored_at
+            )
+            updated_at = str(
+                model.get("updated_at")
+                or model.get("updatedAt")
+                or first_seen_at
+            )
+            conn.execute(
+                """INSERT INTO models(
+                       slug, display_name, vendor, params_b, license,
+                       context_window, source_url, release_date,
+                       release_date_source_url, source_id, upstream_id,
+                       catalog_source, catalog_status, first_seen_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    slug,
+                    display_name,
+                    model.get("vendor"),
+                    model.get("params_b"),
+                    model.get("license"),
+                    model.get("context_window"),
+                    public_http_url(model.get("source_url")),
+                    release_date,
+                    release_source_url,
+                    str(model.get("source_id") or catalog_source),
+                    upstream_id,
+                    catalog_source,
+                    "active",
+                    first_seen_at,
+                    updated_at,
+                ),
+            )
+            restored += 1
+    return restored
 
 
 def save_usage_trend(data: dict, fetched_at: str) -> int:

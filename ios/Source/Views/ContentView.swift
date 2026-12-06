@@ -39,6 +39,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task { await store.refreshIfForegroundDue() }
+            Task { await appUpdate.checkIfNeeded() }
         }
         .alert(
             "发现新版本",

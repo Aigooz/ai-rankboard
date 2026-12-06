@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -106,10 +109,11 @@ internal fun PriceScatterCard(
     onOpenModel: (String) -> Unit,
 ) {
     if (models.isEmpty()) return
-    var metric by remember { mutableStateOf(SCATTER_METRICS.first().first) }
+    var metric by rememberSaveable { mutableStateOf(SCATTER_METRICS.first().first) }
     val points = remember(models, metric) { computeScatterPoints(models, metric) }
     val vendorColors = remember(models) { assignVendorColors(models) }
     var selected by remember(points) { mutableStateOf<ScatterPoint?>(null) }
+    val metricLabel = SCATTER_METRICS.firstOrNull { it.first == metric }?.second.orEmpty()
 
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
@@ -153,140 +157,171 @@ internal fun PriceScatterCard(
                 }
             }
 
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(250.dp)
-                    .pointerInput(points) {
-                        detectTapGestures { offset ->
-                            selected = nearestPoint(points, offset.x / size.width, offset.y / size.height)
-                        }
-                    },
-            ) {
-                val left = 36.dp.toPx()
-                val bottom = 22.dp.toPx()
-                val top = 4.dp.toPx()
-                val right = 8.dp.toPx()
-                val plotW = size.width - left - right
-                val plotH = size.height - top - bottom
-
-                val minLog = log10(max(0.01, points.minOf { it.price }))
-                val maxLog = log10(max(minLog + 0.01, points.maxOf { it.price }))
-
-                for (decade in -1..3) {
-                    val value = log10(10.0.pow(decade))
-                    if (value < minLog || value > maxLog) continue
-                    val nx = ((value - minLog) / (maxLog - minLog)).toFloat()
-                    val x = left + nx * plotW
-                    drawLine(outlineColor.copy(alpha = 0.45f), Offset(x, top), Offset(x, top + plotH), 1.dp.toPx())
-                    val text = when (decade) {
-                        -1 -> "¥0.1"
-                        0 -> "¥1"
-                        1 -> "¥10"
-                        2 -> "¥100"
-                        else -> "¥1000"
-                    }
-                    val label = textMeasurer.measure(AnnotatedString(text), labelStyle)
-                    drawText(
-                        label,
-                        color = onSurfaceVariant,
-                        topLeft = Offset(x - label.size.width / 2f, size.height - bottom + 4.dp.toPx()),
-                    )
-                }
-
-                val scoreMin = floor(points.minOf { it.score } / 10) * 10
-                val scoreMax = max(floor(points.maxOf { it.score } / 10) * 10 + 10, scoreMin + 10)
-                for (v in listOf(scoreMin, (scoreMin + scoreMax) / 2, scoreMax)) {
-                    val ny = (1f - ((v - scoreMin) / (scoreMax - scoreMin)).toFloat()).coerceIn(0f, 1f)
-                    val y = top + ny * plotH
-                    drawLine(outlineColor.copy(alpha = 0.30f), Offset(left, y), Offset(left + plotW, y), 1.dp.toPx())
-                    val label = textMeasurer.measure(
-                        AnnotatedString("%.0f".format(Locale.US, v)),
-                        labelStyle,
-                    )
-                    drawText(label, color = onSurfaceVariant, topLeft = Offset(2.dp.toPx(), y - label.size.height / 2f))
-                }
-
-                points.forEach { point ->
-                    val center = Offset(left + point.nx * plotW, top + point.ny * plotH)
-                    val radius = (2.4f + 3.4f * point.sizeNorm).dp.toPx()
-                    drawCircle(vendorColors[point.model.vendor] ?: Color(0xFF9E9E9E), radius, center)
-                }
-                selected?.let { hit ->
-                    val center = Offset(left + hit.nx * plotW, top + hit.ny * plotH)
-                    val radius = (2.4f + 3.4f * hit.sizeNorm).dp.toPx() + 2.dp.toPx()
-                    drawCircle(Color.White, radius, center)
-                    drawCircle(
-                        vendorColors[hit.model.vendor] ?: Color(0xFF9E9E9E),
-                        radius,
-                        center,
-                        style = Stroke(2.dp.toPx()),
-                    )
-                }
-            }
-
-            selected?.let { hit ->
+            if (points.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenModel(hit.model.slug) },
+                        .fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        VendorIcon(vendor = hit.model.vendor, size = 22.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                hit.model.displayName,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "%s %.1f · 混合价 %s/M".format(
-                                    Locale.US,
-                                    SCATTER_METRICS.firstOrNull { it.first == metric }?.second.orEmpty(),
-                                    hit.score,
-                                    formatBlended(hit.price),
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(13.dp),
+                        Text(
+                            "暂无可对比数据",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "$metricLabel 或价格缺失，切换到其他指标查看。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
                 }
-            }
+            } else {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .semantics {
+                            contentDescription = "$metricLabel 价格散点图，共 ${points.size} 个模型；横轴为混合价，纵轴为$metricLabel。"
+                        }
+                        .pointerInput(points) {
+                            detectTapGestures { offset ->
+                                selected = nearestPoint(points, offset.x / size.width, offset.y / size.height)
+                            }
+                        },
+                ) {
+                    if (points.isEmpty()) return@Canvas
+                    val left = 36.dp.toPx()
+                    val bottom = 22.dp.toPx()
+                    val top = 4.dp.toPx()
+                    val right = 8.dp.toPx()
+                    val plotW = size.width - left - right
+                    val plotH = size.height - top - bottom
 
-            val legendVendors = vendorColors.entries.sortedBy { it.key }.take(10)
-            if (legendVendors.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(legendVendors) { (vendor, color) ->
+                    val minLog = log10(max(0.01, points.minOf { it.price }))
+                    val maxLog = log10(max(minLog + 0.01, points.maxOf { it.price }))
+
+                    for (decade in -1..3) {
+                        val value = log10(10.0.pow(decade))
+                        if (value < minLog || value > maxLog) continue
+                        val nx = ((value - minLog) / (maxLog - minLog)).toFloat()
+                        val x = left + nx * plotW
+                        drawLine(outlineColor.copy(alpha = 0.45f), Offset(x, top), Offset(x, top + plotH), 1.dp.toPx())
+                        val text = when (decade) {
+                            -1 -> "¥0.1"
+                            0 -> "¥1"
+                            1 -> "¥10"
+                            2 -> "¥100"
+                            else -> "¥1000"
+                        }
+                        val label = textMeasurer.measure(AnnotatedString(text), labelStyle)
+                        drawText(
+                            label,
+                            color = onSurfaceVariant,
+                            topLeft = Offset(x - label.size.width / 2f, size.height - bottom + 4.dp.toPx()),
+                        )
+                    }
+
+                    val scoreMin = floor(points.minOf { it.score } / 10) * 10
+                    val scoreMax = max(floor(points.maxOf { it.score } / 10) * 10 + 10, scoreMin + 10)
+                    for (v in listOf(scoreMin, (scoreMin + scoreMax) / 2, scoreMax)) {
+                        val ny = (1f - ((v - scoreMin) / (scoreMax - scoreMin)).toFloat()).coerceIn(0f, 1f)
+                        val y = top + ny * plotH
+                        drawLine(outlineColor.copy(alpha = 0.30f), Offset(left, y), Offset(left + plotW, y), 1.dp.toPx())
+                        val label = textMeasurer.measure(
+                            AnnotatedString("%.0f".format(Locale.US, v)),
+                            labelStyle,
+                        )
+                        drawText(label, color = onSurfaceVariant, topLeft = Offset(2.dp.toPx(), y - label.size.height / 2f))
+                    }
+
+                    points.forEach { point ->
+                        val center = Offset(left + point.nx * plotW, top + point.ny * plotH)
+                        val radius = (2.4f + 3.4f * point.sizeNorm).dp.toPx()
+                        drawCircle(vendorColors[point.model.vendor] ?: Color(0xFF9E9E9E), radius, center)
+                    }
+                    selected?.let { hit ->
+                        val center = Offset(left + hit.nx * plotW, top + hit.ny * plotH)
+                        val radius = (2.4f + 3.4f * hit.sizeNorm).dp.toPx() + 2.dp.toPx()
+                        drawCircle(Color.White, radius, center)
+                        drawCircle(
+                            vendorColors[hit.model.vendor] ?: Color(0xFF9E9E9E),
+                            radius,
+                            center,
+                            style = Stroke(2.dp.toPx()),
+                        )
+                    }
+                }
+
+                selected?.let { hit ->
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenModel(hit.model.slug) },
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                         ) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .background(color, CircleShape),
+                            VendorIcon(vendor = hit.model.vendor, size = 22.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    hit.model.displayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "%s %.1f · 混合价 %s/M".format(
+                                        Locale.US,
+                                        metricLabel,
+                                        hit.score,
+                                        formatBlended(hit.price),
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(13.dp),
                             )
-                            Text(
-                                text = vendor,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                        }
+                    }
+                }
+
+                val legendVendors = vendorColors.entries.sortedBy { it.key }.take(10)
+                if (legendVendors.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(legendVendors) { (vendor, color) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .background(color, CircleShape),
+                                )
+                                Text(
+                                    text = vendor,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }

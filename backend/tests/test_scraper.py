@@ -6,9 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from app.boards import BOARD_BY_SLUG
 from app.scraper import (
     fetch_board,
+    fetch_html,
     parse_aa_board,
     parse_arena_board,
     parse_livebench_board,
@@ -16,6 +19,7 @@ from app.scraper import (
     parse_swe_bench_board,
     slugify,
 )
+from app.url_safety import UnsafeUrlError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -30,6 +34,103 @@ def load_livebench_fixtures():
 
 
 class ScraperRegressionTests(unittest.TestCase):
+    @staticmethod
+    def _run_with_transport(handler, operation):
+        async def run():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(
+                transport=transport,
+                follow_redirects=False,
+            ) as client:
+                return await operation(client)
+
+        return asyncio.run(run())
+
+    def test_redirect_to_private_network_is_rejected(self) -> None:
+        requested = []
+
+        def handler(request):
+            requested.append(str(request.url))
+            return httpx.Response(
+                302,
+                headers={"location": "http://127.0.0.1/private"},
+            )
+
+        with self.assertRaises(UnsafeUrlError):
+            self._run_with_transport(
+                handler,
+                lambda client: fetch_html(client, "http://93.184.216.34/start"),
+            )
+        self.assertEqual(requested, ["http://93.184.216.34/start"])
+
+    def test_https_to_http_downgrade_is_rejected(self) -> None:
+        requested = []
+
+        def handler(request):
+            requested.append(str(request.url))
+            return httpx.Response(
+                302,
+                headers={"location": "http://example.com/insecure"},
+            )
+
+        with self.assertRaisesRegex(UnsafeUrlError, "downgrade"):
+            self._run_with_transport(
+                handler,
+                lambda client: fetch_html(client, "https://93.184.216.34/start"),
+            )
+        self.assertEqual(requested, ["https://93.184.216.34/start"])
+
+    def test_response_body_is_streamed_with_a_hard_byte_limit(self) -> None:
+        def handler(request):
+            return httpx.Response(200, content=b"123456789")
+
+        with self.assertRaisesRegex(ValueError, "byte limit"):
+            self._run_with_transport(
+                handler,
+                lambda client: fetch_html(
+                    client,
+                    "http://93.184.216.34/large",
+                    max_bytes=8,
+                ),
+            )
+
+    def test_fixed_4xx_is_not_retried_but_5xx_is_retried(self) -> None:
+        not_found_calls = []
+
+        def not_found(request):
+            not_found_calls.append(request)
+            return httpx.Response(404)
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            self._run_with_transport(
+                not_found,
+                lambda client: fetch_html(
+                    client,
+                    "http://93.184.216.34/missing",
+                ),
+            )
+        self.assertEqual(len(not_found_calls), 1)
+
+        server_error_calls = []
+
+        def server_error(request):
+            server_error_calls.append(request)
+            return httpx.Response(500)
+
+        async def operation(client):
+            with patch("app.scraper.MAX_RETRIES", 1), patch(
+                "app.scraper.asyncio.sleep",
+                new=AsyncMock(),
+            ):
+                return await fetch_html(
+                    client,
+                    "http://93.184.216.34/error",
+                )
+
+        with self.assertRaises(RuntimeError):
+            self._run_with_transport(server_error, operation)
+        self.assertEqual(len(server_error_calls), 2)
+
     def test_slugify_keeps_model_plus_variants_distinct(self) -> None:
         self.assertEqual(slugify("Command R"), "command-r")
         self.assertEqual(slugify("Command R+"), "command-r-plus")

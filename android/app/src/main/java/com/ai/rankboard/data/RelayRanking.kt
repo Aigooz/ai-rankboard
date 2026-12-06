@@ -63,6 +63,9 @@ class RelayModelClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build(),
 ) {
     suspend fun fetchModels(url: String): List<RelayRemoteModel> =
@@ -97,11 +100,11 @@ class RelayModelClient(
             .header("Accept", "application/json")
             .header("User-Agent", "AI-Rankboard/1.0")
 
-        client.newCall(builder.build()).execute().use { response ->
+        client.executeHttpsFollowingRedirects(builder.build()).use { response ->
             if (!response.isSuccessful) {
                 throw RelayHttpException(response.code)
             }
-            val body = response.body?.string().orEmpty()
+            val body = response.body?.stringLimited(MAX_RELAY_RESPONSE_BYTES).orEmpty()
             return parseModels(body).ifEmpty {
                 throw IllegalStateException("响应不是可识别的模型列表")
             }

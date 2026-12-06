@@ -52,13 +52,13 @@ class PublicSourceParserTests(unittest.TestCase):
                     "description": "Public description",
                 },
                 {
-                    "id": "vendor/duplicate-name",
-                    "name": "Example Model",
+                    "id": "vendor/second-model",
+                    "name": "Second Model",
                     "context_length": 8192,
                 },
             ],
         })
-        self.assertEqual(len(models), 1)
+        self.assertEqual(len(models), 2)
         self.assertEqual(models[0]["upstream_id"], "vendor/example-model")
         self.assertEqual(models[0]["vendor"], "vendor")
         self.assertEqual(models[0]["context_window"], "131,072")
@@ -74,7 +74,7 @@ class PublicSourceParserTests(unittest.TestCase):
                     changed = upsert_catalog_models(
                         models, "2026-11-28T00:00:00+00:00", catalog_source="openrouter"
                     )
-                    self.assertEqual(changed, 1)
+                    self.assertEqual(changed, 2)
                     row = connection.execute(
                         "SELECT first_seen_at,catalog_source,catalog_status,release_date "
                         "FROM models WHERE upstream_id=?",
@@ -92,6 +92,21 @@ class PublicSourceParserTests(unittest.TestCase):
                 self.assertEqual(changed, 1)
             finally:
                 db.DB_PATH, db.DATA_DIR = old_path, old_dir
+
+    def test_openrouter_catalog_rejects_canonical_slug_conflicts(self):
+        with self.assertRaisesRegex(ValueError, "canonical slug conflict"):
+            parse_openrouter_catalog({
+                "data": [
+                    {
+                        "id": "vendor/example-model",
+                        "name": "Example Model",
+                    },
+                    {
+                        "id": "other/example-model",
+                        "name": "Example-Model",
+                    },
+                ],
+            })
 
     def test_catalog_fill_does_not_overwrite_scored_model_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:

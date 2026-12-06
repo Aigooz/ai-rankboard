@@ -2,22 +2,46 @@ package com.ai.rankboard.data
 
 import android.content.Context
 import com.ai.rankboard.BuildConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal interface AppUpdateDismissedVersionStore {
+    fun read(): Int?
+    fun write(versionCode: Int)
+}
+
+private object NoopDismissedVersionStore : AppUpdateDismissedVersionStore {
+    override fun read(): Int? = null
+    override fun write(versionCode: Int) = Unit
+}
+
+private class SharedPreferencesDismissedVersionStore(context: Context) :
+    AppUpdateDismissedVersionStore {
+    private val prefs = context.applicationContext
+        .getSharedPreferences("app_update_prompt", Context.MODE_PRIVATE)
+
+    override fun read(): Int? = prefs.getInt(KEY_DISMISSED_VERSION, 0).takeIf { it > 0 }
+
+    override fun write(versionCode: Int) {
+        prefs.edit().putInt(KEY_DISMISSED_VERSION, versionCode).apply()
+    }
+
+    private companion object {
+        const val KEY_DISMISSED_VERSION = "dismissed_version_code"
+    }
+}
+
 /** 防止同一次更新被用户关闭后又被轮询重新弹出来。 */
-internal class AppUpdatePromptPolicy {
-    private val dismissedVersionCodes = mutableSetOf<Int>()
+internal class AppUpdatePromptPolicy(
+    initialDismissedVersionCode: Int? = null,
+    private val onDismiss: (Int) -> Unit = {},
+) {
+    private val dismissedVersionCodes = mutableSetOf<Int>().apply {
+        initialDismissedVersionCode?.let(::add)
+    }
 
     @Synchronized
     fun shouldShow(info: AppUpdateInfo?, currentVersionCode: Int, manual: Boolean = false): Boolean {
@@ -29,6 +53,7 @@ internal class AppUpdatePromptPolicy {
     @Synchronized
     fun dismiss(versionCode: Int) {
         dismissedVersionCodes.add(versionCode)
+        onDismiss(versionCode)
     }
 }
 
@@ -41,17 +66,20 @@ data class AppUpdateCheckState(
 class AppUpdateMonitor internal constructor(
     private val check: suspend (String) -> AppUpdateResult,
     private val currentVersionCode: Int,
+    dismissedVersionStore: AppUpdateDismissedVersionStore = NoopDismissedVersionStore,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context) : this(
         check = { url -> AppUpdater.checkUpdate(context.applicationContext, url) },
         currentVersionCode = BuildConfig.VERSION_CODE,
+        dismissedVersionStore = SharedPreferencesDismissedVersionStore(context),
     )
 
-    private val promptPolicy = AppUpdatePromptPolicy()
+    private val promptPolicy = AppUpdatePromptPolicy(
+        initialDismissedVersionCode = dismissedVersionStore.read(),
+        onDismiss = dismissedVersionStore::write,
+    )
     private val checkMutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var pollingJob: Job? = null
 
     private val _pendingUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     val pendingUpdate: StateFlow<AppUpdateInfo?> = _pendingUpdate.asStateFlow()
@@ -67,19 +95,9 @@ class AppUpdateMonitor internal constructor(
             clearPending()
         }
         sourceUrl = url
-        pollingJob?.cancel()
-        pollingJob = null
 
         if (!enabled || url.isBlank()) {
             clearPending()
-            return
-        }
-
-        pollingJob = scope.launch {
-            while (isActive) {
-                checkNow(enabled, url)
-                delay(POLL_INTERVAL_MS)
-            }
         }
     }
 
@@ -118,7 +136,4 @@ class AppUpdateMonitor internal constructor(
         _pendingUpdate.value = null
     }
 
-    companion object {
-        const val POLL_INTERVAL_MS = 5L * 60L * 1_000L
-    }
 }

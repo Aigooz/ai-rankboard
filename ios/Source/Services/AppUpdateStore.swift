@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AppUpdateStore: ObservableObject {
@@ -15,6 +16,7 @@ final class AppUpdateStore: ObservableObject {
 
     private let lastCheckKey = "lastAppUpdateCheckAt"
     private let updateCheckInterval: TimeInterval = 6 * 60 * 60
+    private static let maxManifestBytes = 64 * 1024
 
     var currentVersionName: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-"
@@ -27,7 +29,11 @@ final class AppUpdateStore: ObservableObject {
 
     func checkIfNeeded() async {
         let last = UserDefaults.standard.object(forKey: lastCheckKey) as? Date
-        if let last, Date().timeIntervalSince(last) < updateCheckInterval {
+        guard RefreshPolicy.shouldCheck(
+            lastAttempt: last,
+            now: Date(),
+            minimumSeconds: updateCheckInterval
+        ) else {
             return
         }
         await check()
@@ -40,20 +46,12 @@ final class AppUpdateStore: ObservableObject {
         defer { isChecking = false }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request(for: Self.defaultManifestURL))
-            guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                throw AppUpdateError.http(code)
-            }
-            let manifest = try JSONDecoder().decode(AppUpdateManifest.self, from: data)
-            let latest = manifest.iOSUpdate
+            let manifest = try await loadManifest()
+            let latest = try manifest.iOSUpdate()
 
             if latest.versionCode <= currentVersionCode {
                 update = nil
                 message = "应用已是最新版本 v\(currentVersionName)"
-            } else if latest.installURL == nil && latest.ipaURL == nil {
-                update = nil
-                message = "发现新版本，但更新清单缺少 iOS 安装地址"
             } else {
                 update = latest
                 message = "发现新版本 v\(latest.versionName)"
@@ -67,10 +65,58 @@ final class AppUpdateStore: ObservableObject {
     }
 
     func open(_ update: AppUpdate) {
-        if let urlString = update.installURL ?? update.ipaURL,
-           let url = URL(string: urlString) {
-            UIApplication.shared.open(url)
+        UIApplication.shared.open(update.installURL)
+    }
+
+    nonisolated static func validatedInstallURL(_ rawValue: String?) -> URL? {
+        let allowedInstallHosts: Set<String> = [
+            "apps.apple.com",
+            "testflight.apple.com",
+            "github.com",
+            "raw.githubusercontent.com",
+            "objects.githubusercontent.com",
+        ]
+        guard let rawValue else { return nil }
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty,
+              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              value.rangeOfCharacter(from: .controlCharacters) == nil,
+              let components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(),
+              allowedInstallHosts.contains(host),
+              components.user == nil,
+              components.password == nil,
+              components.port == nil,
+              components.fragment == nil else {
+            return nil
         }
+        return components.url
+    }
+
+    private func loadManifest() async throws -> AppUpdateManifest {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request(for: Self.defaultManifestURL))
+        guard let response = response as? HTTPURLResponse else {
+            throw AppUpdateError.http(-1)
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw AppUpdateError.http(response.statusCode)
+        }
+        if response.expectedContentLength > Int64(Self.maxManifestBytes) {
+            throw AppUpdateError.responseTooLarge
+        }
+
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > Self.maxManifestBytes {
+                throw AppUpdateError.responseTooLarge
+            }
+        }
+        return try JSONDecoder().decode(AppUpdateManifest.self, from: data)
     }
 
     private func request(for url: URL) -> URLRequest {
@@ -85,8 +131,7 @@ struct AppUpdate: Identifiable {
     let versionCode: Int
     let versionName: String
     let notes: String?
-    let installURL: String?
-    let ipaURL: String?
+    let installURL: URL
     let sizeBytes: Int64?
 
     var id: Int { versionCode }
@@ -104,37 +149,34 @@ struct AppUpdate: Identifiable {
 }
 
 private struct AppUpdateManifest: Decodable {
-    let versionCode: Int?
-    let versionName: String?
-    let notes: String?
-    let sizeBytes: Int64?
     let iOSVersionCode: Int?
     let iOSVersionName: String?
     let iOSNotes: String?
-    let iOSIpaURL: String?
     let iOSInstallURL: String?
     let iOSSizeBytes: Int64?
 
     enum CodingKeys: String, CodingKey {
-        case versionCode
-        case versionName
-        case notes
-        case sizeBytes
         case iOSVersionCode = "iosVersionCode"
         case iOSVersionName = "iosVersionName"
         case iOSNotes = "iosNotes"
-        case iOSIpaURL = "iosIpaUrl"
         case iOSInstallURL = "iosInstallUrl"
         case iOSSizeBytes = "iosSizeBytes"
     }
 
-    var iOSUpdate: AppUpdate {
-        AppUpdate(
-            versionCode: iOSVersionCode ?? versionCode ?? 0,
-            versionName: iOSVersionName ?? versionName ?? "",
-            notes: iOSNotes ?? notes,
-            installURL: iOSInstallURL,
-            ipaURL: iOSIpaURL,
+    func iOSUpdate() throws -> AppUpdate {
+        guard let versionCode = iOSVersionCode, versionCode > 0,
+              let versionName = iOSVersionName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !versionName.isEmpty else {
+            throw AppUpdateError.incompleteIOSMetadata
+        }
+        guard let installURL = AppUpdateStore.validatedInstallURL(iOSInstallURL) else {
+            throw AppUpdateError.invalidInstallURL
+        }
+        return AppUpdate(
+            versionCode: versionCode,
+            versionName: versionName,
+            notes: iOSNotes,
+            installURL: installURL,
             sizeBytes: iOSSizeBytes
         )
     }
@@ -146,11 +188,20 @@ private func formatByteCount(_ bytes: Int64) -> String {
 
 private enum AppUpdateError: LocalizedError {
     case http(Int)
+    case responseTooLarge
+    case incompleteIOSMetadata
+    case invalidInstallURL
 
     var errorDescription: String? {
         switch self {
         case .http(let code):
             return "HTTP \(code)"
+        case .responseTooLarge:
+            return "更新清单超过大小限制"
+        case .incompleteIOSMetadata:
+            return "更新清单缺少完整的 iOS 版本号或版本名称"
+        case .invalidInstallURL:
+            return "更新清单的 iOS 安装地址不是受控 HTTPS 地址"
         }
     }
 }

@@ -22,20 +22,28 @@ enum KeychainTokenStore {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    static func save(_ token: String) {
+    @discardableResult
+    static func save(_ token: String) -> Bool {
         let data = Data(token.utf8)
         let attributes = [kSecValueData as String: data]
         let status = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
-        guard status == errSecItemNotFound else { return }
+        if status == errSecSuccess {
+            return true
+        }
+        guard status == errSecItemNotFound else {
+            return false
+        }
 
         var query = baseQuery
         query[kSecValueData as String] = data
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(query as CFDictionary, nil)
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
     }
 
-    static func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
+    @discardableResult
+    static func delete() -> Bool {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     private static var baseQuery: [String: Any] {

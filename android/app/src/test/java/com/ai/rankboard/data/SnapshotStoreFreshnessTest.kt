@@ -263,6 +263,18 @@ class SnapshotStoreFreshnessTest {
     }
 
     @Test
+    fun `revision comparison is disabled when switching snapshot source`() {
+        assertFalse(SnapshotStore.shouldRejectSnapshotRevision(
+            incomingRevision = 2L,
+            incomingGeneratedAt = "2026-12-01T00:00:00Z",
+            currentRevision = 99L,
+            currentGeneratedAt = "2026-12-06T00:00:00Z",
+            allowOlder = false,
+            sameSource = false,
+        ))
+    }
+
+    @Test
     fun `legacy checksum file remains a valid hash source`() {
         val hash = "b".repeat(64)
         val manifest = SnapshotStore.parseSnapshotManifest("$hash  leaderboards.json")

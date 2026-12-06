@@ -112,6 +112,15 @@ class BenchSourceParserTests(unittest.TestCase):
             "https://benchlm.ai/models/example-model",
         )
 
+    def test_benchlm_rejects_impossible_calendar_dates(self):
+        metadata = parse_benchlm_models(
+            benchlm_models_payload(release_date="2026-02-30")
+        )
+        self.assertIsNone(metadata["example-model"]["release_date"])
+        self.assertIsNone(
+            metadata["example-model"]["release_date_source_url"]
+        )
+
         boards, _, _ = parse_benchlm(benchlm_payload(), benchlm_models_payload())
         self.assertEqual(boards["overall"][0]["release_date"], "2026-11-09")
         self.assertEqual(

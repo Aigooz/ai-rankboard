@@ -16,6 +16,7 @@ import com.ai.rankboard.data.SnapshotInfo
 import com.ai.rankboard.data.SourceCoverage
 import com.ai.rankboard.data.SnapshotUpdateStatus
 import com.ai.rankboard.data.sourceCoverage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,7 @@ data class HomeUiState(
     val loading: Boolean = false,
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
+    val loadMoreError: String? = null,
     val offline: Boolean = false,
     val snapshotInfo: SnapshotInfo? = null,
     val sourceCoverage: List<SourceCoverage> = emptyList(),
@@ -82,8 +84,11 @@ class HomeViewModel(
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private var boardsJob: Job? = null
     private var searchJob: Job? = null
+    private var vendorJob: Job? = null
     private var loadKey: List<Any?>? = null
+    private var requestVersion = 0L
 
     init {
         _state.update {
@@ -103,6 +108,8 @@ class HomeViewModel(
     fun selectTab(dimension: String) {
         if (HOME_TABS.none { it.dimension == dimension }) return
         if (_state.value.tab == dimension) return
+        beginRequest()
+        searchJob?.cancel()
         _state.update {
             it.copy(
                 tab = dimension,
@@ -116,6 +123,7 @@ class HomeViewModel(
                 total = 0,
                 offline = false,
                 loading = true,
+                loadMoreError = null,
             )
         }
         loadBoardsForTab(dimension)
@@ -136,6 +144,8 @@ class HomeViewModel(
 
     fun setSourceFilter(sourceId: String?) {
         if (_state.value.sourceFilter == sourceId) return
+        beginRequest()
+        searchJob?.cancel()
         _state.update {
             it.copy(
                 sourceFilter = sourceId,
@@ -146,6 +156,7 @@ class HomeViewModel(
                 vendorFilter = emptySet(),
                 licenseFilter = emptySet(),
                 loading = true,
+                loadMoreError = null,
             )
         }
         loadBoardsForTab(_state.value.tab)
@@ -204,55 +215,92 @@ class HomeViewModel(
     }
 
     fun refresh(showLoading: Boolean = false) {
-        loadJob?.cancel()
         val board = _state.value.selectedBoard
         if (board.isEmpty()) return
+        val version = beginRequest()
         loadJob = viewModelScope.launch {
-            if (showLoading) _state.update { it.copy(loading = true) }
-            _state.update { it.copy(refreshing = true) }
-            fetchPage(board, reset = true)
-            _state.update { it.copy(loading = false, refreshing = false) }
+            if (version != requestVersion) return@launch
+            if (showLoading) {
+                _state.update { it.copy(loading = true, loadMoreError = null) }
+            }
+            _state.update { it.copy(refreshing = true, loadMoreError = null) }
+            try {
+                fetchPage(board, reset = true, requestVersion = version)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Keep the previous page visible; loading flags are reset below.
+            } finally {
+                if (version == requestVersion) {
+                    _state.update { it.copy(loading = false, refreshing = false) }
+                }
+            }
         }
     }
 
     fun refreshFromUser() {
-        loadJob?.cancel()
+        val version = beginRequest()
         loadJob = viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
-            val updateResult = runCatching { repository.refreshSnapshot() }.getOrNull()
-            _state.update {
-                it.copy(
-                    snapshotInfo = repository.snapshotInfo(),
-                    sourceCoverage = repositorySourceCoverage(),
-                    hleReference = repository.benchmarkReference("hle"),
-                    updateMessage = updateResult?.message.orEmpty(),
-                )
+            try {
+                val updateResult = runCatching { repository.refreshSnapshot() }.getOrNull()
+                if (version != requestVersion) return@launch
+                _state.update {
+                    it.copy(
+                        snapshotInfo = repository.snapshotInfo(),
+                        sourceCoverage = repositorySourceCoverage(),
+                        hleReference = repository.benchmarkReference("hle"),
+                        updateMessage = updateResult?.message.orEmpty(),
+                    )
+                }
+                if (updateResult?.status == SnapshotUpdateStatus.UPDATED) {
+                    _state.update { it.copy(selectedBoard = "") }
+                    loadBoardsForTab(_state.value.tab)
+                } else {
+                    fetchPage(_state.value.selectedBoard, reset = true, requestVersion = version)
+                }
+            } finally {
+                if (version == requestVersion) {
+                    _state.update { it.copy(refreshing = false) }
+                }
             }
-            if (updateResult?.status == SnapshotUpdateStatus.UPDATED) {
-                _state.update { it.copy(selectedBoard = "") }
-                loadBoardsForTab(_state.value.tab)
-            } else {
-                fetchPage(_state.value.selectedBoard, reset = true)
-            }
-            _state.update { it.copy(refreshing = false) }
         }
     }
 
     fun loadMore() {
         val s = _state.value
         if (s.loadingMore || s.refreshing || s.entries.size >= s.total || s.selectedBoard.isEmpty()) return
+        val board = s.selectedBoard
+        val version = beginRequest()
         loadJob = viewModelScope.launch {
-            _state.update { it.copy(loadingMore = true) }
-            fetchPage(s.selectedBoard, reset = false)
-            _state.update { it.copy(loadingMore = false) }
+            if (version != requestVersion) return@launch
+            _state.update { it.copy(loadingMore = true, loadMoreError = null) }
+            try {
+                val loaded = fetchPage(board, reset = false, requestVersion = version)
+                if (!loaded && version == requestVersion) {
+                    _state.update { it.copy(loadMoreError = "加载更多失败，请重试") }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (version == requestVersion) {
+                    _state.update { it.copy(loadMoreError = "加载更多失败，请重试") }
+                }
+            } finally {
+                if (version == requestVersion) {
+                    _state.update { it.copy(loadingMore = false) }
+                }
+            }
         }
     }
 
     private fun loadBoardsForTab(dimension: String) {
-        viewModelScope.launch {
+        boardsJob?.cancel()
+        boardsJob = viewModelScope.launch {
             if (dimension in Periods.supported) {
                 val options = runCatching { repository.periodOptions(dimension) }
                     .getOrDefault(emptyList())
+                if (_state.value.tab != dimension) return@launch
                 if (options.isEmpty()) {
                     _state.update { it.copy(loading = false, entries = emptyList(), total = 0) }
                     return@launch
@@ -265,6 +313,7 @@ class HomeViewModel(
                     name = "${Periods.label(dimension, selectedPeriod)}综合榜",
                     dimension = dimension,
                 )
+                if (_state.value.tab != dimension) return@launch
                 _state.update {
                     it.copy(
                         period = selectedPeriod,
@@ -280,6 +329,7 @@ class HomeViewModel(
                 return@launch
             }
             val allBoards = repository.boardsForDimension(dimension) ?: FALLBACK_BOARDS[dimension].orEmpty()
+            if (_state.value.tab != dimension) return@launch
             val preferredSource = _state.value.sourceFilter
             val filtered = com.ai.rankboard.data.filterBoardsBySource(allBoards, preferredSource)
             val effectiveSource = when {
@@ -292,6 +342,7 @@ class HomeViewModel(
                 else -> filtered
             }
             val sortedBoards = com.ai.rankboard.data.orderedBoards(displayedBoards)
+            if (_state.value.tab != dimension) return@launch
             _state.update {
                 it.copy(
                     allBoardsForTab = allBoards,
@@ -307,7 +358,8 @@ class HomeViewModel(
     }
 
     private fun loadVendorOptions(boardSlug: String) {
-        viewModelScope.launch {
+        vendorJob?.cancel()
+        vendorJob = viewModelScope.launch {
             val s = _state.value
             val options = runCatching {
                 repository.vendorOptions(
@@ -316,6 +368,12 @@ class HomeViewModel(
                     period = s.period,
                 )
             }.getOrDefault(emptyList())
+            if (_state.value.selectedBoard != boardSlug ||
+                _state.value.tab != s.tab ||
+                _state.value.period != s.period
+            ) {
+                return@launch
+            }
             _state.update { it.copy(vendorOptions = options) }
         }
     }
@@ -324,13 +382,14 @@ class HomeViewModel(
         runCatching { sourceCoverage(repository.sources(), repository.boards()) }
             .getOrDefault(emptyList())
 
-    private suspend fun fetchPage(boardSlug: String, reset: Boolean) {
+    private suspend fun fetchPage(
+        boardSlug: String,
+        reset: Boolean,
+        requestVersion: Long,
+    ): Boolean {
+        if (requestVersion != this.requestVersion) return false
         val s = _state.value
-        val key = listOf(
-            boardSlug, s.query, s.regionFilter, s.sort,
-            s.vendorFilter.sorted(), s.licenseFilter.sorted(),
-            s.tab.takeIf { it in Periods.supported }, s.period,
-        )
+        val key = pageRequestKey(boardSlug, s)
         loadKey = key
         val offset = if (reset) 0 else s.entries.size
         val response = repository.page(
@@ -345,7 +404,7 @@ class HomeViewModel(
             period = s.period,
             region = s.regionFilter,
         )
-        if (loadKey != key) return
+        if (!isCurrentRequest(requestVersion, key)) return false
         if (response != null) {
             val combined = if (reset) {
                 response.entries
@@ -367,6 +426,7 @@ class HomeViewModel(
             } else {
                 runCatching { repository.appendEntries(boardSlug, response.entries) }
             }
+            return true
         } else {
             if (reset) {
                 val cached = runCatching { repository.cachedEntries(boardSlug) }.getOrDefault(emptyList())
@@ -383,8 +443,31 @@ class HomeViewModel(
             } else {
                 _state.update { it.copy(offline = true) }
             }
+            return false
         }
     }
+
+    private fun beginRequest(): Long {
+        loadJob?.cancel()
+        loadKey = null
+        return ++requestVersion
+    }
+
+    private fun isCurrentRequest(version: Long, key: List<Any?>): Boolean =
+        version == requestVersion &&
+            loadKey == key &&
+            pageRequestKey(_state.value.selectedBoard, _state.value) == key
+
+    private fun pageRequestKey(boardSlug: String, state: HomeUiState): List<Any?> = listOf(
+        boardSlug,
+        state.query,
+        state.regionFilter,
+        state.sort,
+        state.vendorFilter.sorted(),
+        state.licenseFilter.sorted(),
+        state.tab.takeIf { it in Periods.supported },
+        state.period,
+    )
 
     private fun com.ai.rankboard.data.CachedEntryEntity.toDto() = EntryDto(
         slug = modelSlug,

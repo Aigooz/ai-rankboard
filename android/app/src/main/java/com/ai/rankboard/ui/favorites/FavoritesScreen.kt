@@ -20,58 +20,38 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.rankboard.RankboardApp
-import com.ai.rankboard.data.ModelDetailResponse
 import com.ai.rankboard.data.ScoreDto
 import com.ai.rankboard.ui.common.InlineIconAction
 import com.ai.rankboard.ui.common.VendorIcon
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(onOpenModel: (String) -> Unit, onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as RankboardApp
-    val favorites by app.repository.favorites().collectAsState(initial = emptyList())
-    val scope = rememberCoroutineScope()
+    val vm: FavoritesViewModel = viewModel(factory = FavoritesViewModel.factory(app))
+    val state by vm.state.collectAsState()
+    val favorites = state.favorites
+    val details = state.details
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-
-    // slug -> 详情，缓存避免每次列表变化都全量重查；下榜模型查不到时展示占位文案。
-    val details = remember { mutableStateMapOf<String, ModelDetailResponse?>() }
-    LaunchedEffect(favorites) {
-        favorites.forEach { favorite ->
-            if (favorite.modelSlug !in details) {
-                details[favorite.modelSlug] = app.repository.modelDetail(favorite.modelSlug)
-            }
-        }
-        val keep = favorites.map { it.modelSlug }.toSet()
-        details.keys.toList().forEach { slug ->
-            if (slug !in keep) details.remove(slug)
-        }
-    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -156,9 +136,7 @@ fun FavoritesScreen(onOpenModel: (String) -> Unit, onBack: () -> Unit) {
                     savedAtText = dateFormat.format(Date(fav.savedAt)),
                     onClick = { onOpenModel(fav.modelSlug) },
                     onRemove = {
-                        scope.launch {
-                            app.repository.setFavorite(fav.modelSlug, fav.displayName, false)
-                        }
+                        vm.removeFavorite(fav.modelSlug, fav.displayName)
                     },
                     modifier = Modifier.animateItem(),
                 )

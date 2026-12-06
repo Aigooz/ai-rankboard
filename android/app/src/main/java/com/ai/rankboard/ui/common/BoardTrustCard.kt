@@ -17,7 +17,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,7 +34,7 @@ import com.ai.rankboard.data.sourceHttpUrl
 
 @Composable
 fun CrossBoardNotice() {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     TextButton(onClick = { open = true }) { Text("跨榜分数不可直接比较 ⓘ", style = MaterialTheme.typography.labelSmall) }
     if (open) AlertDialog(
         onDismissRequest = { open = false },
@@ -48,7 +48,7 @@ fun CrossBoardNotice() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoardTrustCard(board: BoardDto?, generatedAt: String?) {
-    var expanded by remember(board?.slug) { mutableStateOf(false) }
+    var expanded by rememberSaveable(board?.slug) { mutableStateOf(false) }
     val context = LocalContext.current
     val url = sourceHttpUrl(board?.url) ?: sourceHttpUrl(board?.source?.url)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
