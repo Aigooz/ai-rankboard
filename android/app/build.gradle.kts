@@ -48,7 +48,7 @@ android {
             "String",
             "APP_UPDATE_URL",
             "\"${providers.gradleProperty("APP_UPDATE_URL").orNull
-                ?: "https://raw.githubusercontent.com/Aigooz/ai-rankboard-updates/main/app-update.json"}\"",
+                ?: "https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-update.json"}\"",
         )
     }
 
