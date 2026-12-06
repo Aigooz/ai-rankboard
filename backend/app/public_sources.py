@@ -16,6 +16,7 @@ import yaml
 from bs4 import BeautifulSoup
 
 from .model_identity import canonical_model_slug
+from .url_safety import public_http_url
 
 AIDER_DATA_URL = "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml"
 EVALPLUS_DATA_URL = "https://raw.githubusercontent.com/evalplus/evalplus.github.io/master/results.json"
@@ -69,16 +70,17 @@ def _row(name, score, url):
 
 
 def _public_http_url(value):
-    if not isinstance(value, str) or any(char.isspace() for char in value):
+    return public_http_url(value)
+
+
+def _calendar_date(value) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return None
     try:
-        url = urlsplit(value.strip())
+        parsed = date.fromisoformat(value)
     except ValueError:
         return None
-    if (url.scheme not in {"http", "https"} or not url.hostname
-            or url.username is not None or url.password is not None):
-        return None
-    return url.geturl()
+    return parsed.isoformat()
 
 
 def parse_openrouter_catalog(payload) -> list[dict]:
@@ -92,7 +94,7 @@ def parse_openrouter_catalog(payload) -> list[dict]:
         raise ValueError("OpenRouter catalog: expected data list")
     parsed = []
     seen_upstream = set()
-    seen_slugs = set()
+    seen_slugs: dict[str, str] = {}
     for item in payload["data"]:
         if not isinstance(item, dict):
             continue
@@ -110,12 +112,13 @@ def parse_openrouter_catalog(payload) -> list[dict]:
         slug = canonical_model_slug(name, upstream)
         if not slug:
             continue
-        if slug in seen_slugs:
-            # A canonical model can be exposed through multiple provider ids.
-            # Keep one deterministic catalog row; persisted rows are audited
-            # separately by their stored provenance.
-            continue
-        seen_slugs.add(slug)
+        previous_upstream = seen_slugs.get(slug)
+        if previous_upstream is not None:
+            raise ValueError(
+                "OpenRouter catalog: canonical slug conflict between "
+                f"{previous_upstream!r} and {upstream!r}"
+            )
+        seen_slugs[slug] = upstream
         raw_context = item.get("context_length")
         context = (
             f"{raw_context:,}"
@@ -233,11 +236,7 @@ def parse_benchlm_models(payload) -> dict[str, dict]:
         slug = canonical_model_slug(name, source_key)
         if not slug:
             continue
-        release_date = item.get("releaseDate")
-        if not isinstance(release_date, str) or not re.fullmatch(
-            r"\d{4}-\d{2}-\d{2}", release_date
-        ):
-            release_date = None
+        release_date = _calendar_date(item.get("releaseDate"))
         source_url = _public_http_url(item.get("url")) or BENCHLM_URL
         context_window = item.get("contextWindow")
         models[slug] = {
@@ -277,9 +276,7 @@ def _parse_benchlm_row(item: dict) -> dict | None:
         return None
     if rank_value <= 0:
         return None
-    release_date = item.get("releaseDate") or item.get("release_date")
-    if not isinstance(release_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", release_date):
-        release_date = None
+    release_date = _calendar_date(item.get("releaseDate") or item.get("release_date"))
     return {
         "slug": slug.strip(),
         "name": name.strip(),
@@ -548,8 +545,10 @@ def parse_evalplus(data, category="humaneval+"):
         score = _percentage(scores.get(category))
         if score is None:
             continue
-        link = item.get("link")
-        url = link if isinstance(link, str) and link.startswith("https://") else "https://evalplus.github.io/leaderboard.html"
+        url = (
+            _public_http_url(item.get("link"))
+            or "https://evalplus.github.io/leaderboard.html"
+        )
         rows.append(_row(name.strip(), score, url))
     return _rank(rows)
 

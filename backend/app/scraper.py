@@ -8,9 +8,11 @@ Columns are mapped by their localized header text, so CSS-hidden cells do not ma
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import re
+import time
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import csv
 import httpx
@@ -30,10 +32,17 @@ from .config import (
     SWE_BENCH_URL,
     USER_AGENT,
 )
+from .url_safety import UnsafeUrlError, public_http_url, validate_fetch_url
 
 _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _PARAMS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[bB]\b")
 _K_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*[kK]$")
+
+MAX_REDIRECTS = 5
+MAX_HTML_BYTES = 8 * 1024 * 1024
+MAX_JSON_BYTES = 16 * 1024 * 1024
+MAX_CSV_BYTES = 32 * 1024 * 1024
+FETCH_DEADLINE_SECONDS = 75.0
 
 
 @dataclass(frozen=True)
@@ -53,36 +62,131 @@ class BoardFetchResult:
         return self.rows[index]
 
 
-async def fetch_html(client: httpx.AsyncClient, url: str) -> str:
-    last_exc = None
-    for attempt in range(MAX_RETRIES + 1):
+def create_http_client() -> httpx.AsyncClient:
+    """Create the only outbound client used by scrapers.
+
+    Redirects are followed manually so every hop is revalidated. Environment
+    proxies are ignored to keep destination checks meaningful.
+    """
+    return httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=REQUEST_TIMEOUT,
+        trust_env=False,
+    )
+
+
+def _retryable_status(status_code: int) -> bool:
+    return status_code in {408, 425, 429} or 500 <= status_code <= 599
+
+
+async def _read_limited_response(response: httpx.Response, max_bytes: int) -> bytes:
+    declared = response.headers.get("content-length")
+    if declared:
         try:
-            resp = await client.get(url, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT)
-            resp.raise_for_status()
-            return resp.text
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
+            if int(declared) > max_bytes:
+                raise ValueError(f"response exceeds {max_bytes} byte limit")
+        except ValueError:
+            if declared.strip().isdigit():
+                raise
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in response.aiter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"response exceeds {max_bytes} byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _fetch_bytes_once(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    max_bytes: int,
+) -> bytes:
+    current = url
+    for redirect_count in range(MAX_REDIRECTS + 1):
+        current = await validate_fetch_url(current)
+        async with client.stream(
+            "GET",
+            current,
+            headers={"User-Agent": USER_AGENT},
+            timeout=REQUEST_TIMEOUT,
+            follow_redirects=False,
+        ) as response:
+            if response.is_redirect:
+                if redirect_count >= MAX_REDIRECTS:
+                    raise UnsafeUrlError("too many fetch redirects")
+                location = response.headers.get("location")
+                if not location:
+                    raise UnsafeUrlError("redirect is missing a location")
+                target = urljoin(str(response.url), location)
+                if (
+                    urlsplit(current).scheme.casefold() == "https"
+                    and urlsplit(target).scheme.casefold() == "http"
+                ):
+                    raise UnsafeUrlError("HTTPS to HTTP redirect downgrade is forbidden")
+                current = target
+                continue
+            response.raise_for_status()
+            if response.status_code >= 300:
+                raise httpx.HTTPStatusError(
+                    f"unexpected redirect status {response.status_code}",
+                    request=response.request,
+                    response=response,
+                )
+            return await _read_limited_response(response, max_bytes)
+    raise UnsafeUrlError("too many fetch redirects")
+
+
+async def _fetch_text(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    max_bytes: int,
+) -> str:
+    last_exc = None
+    deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
+    async with asyncio.timeout(FETCH_DEADLINE_SECONDS):
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                body = await _fetch_bytes_once(client, url, max_bytes=max_bytes)
+                encoding = "utf-8"
+                if body.startswith(b"\xef\xbb\xbf"):
+                    encoding = "utf-8-sig"
+                return body.decode(encoding)
+            except UnsafeUrlError:
+                raise
+            except httpx.HTTPStatusError as exc:
+                if not _retryable_status(exc.response.status_code):
+                    raise
+                last_exc = exc
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
             if attempt < MAX_RETRIES:
-                await asyncio.sleep(2 * (attempt + 1))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(2 * (attempt + 1), remaining))
     raise RuntimeError(f"fetch failed after {MAX_RETRIES + 1} attempts: {url}") from last_exc
+
+
+async def fetch_html(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    max_bytes: int = MAX_HTML_BYTES,
+) -> str:
+    return await _fetch_text(client, url, max_bytes=max_bytes)
 
 
 async def fetch_json(client: httpx.AsyncClient, url: str):
-    last_exc = None
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            resp = await client.get(url, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT)
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-            if attempt < MAX_RETRIES:
-                await asyncio.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"fetch failed after {MAX_RETRIES + 1} attempts: {url}") from last_exc
+    text = await _fetch_text(client, url, max_bytes=MAX_JSON_BYTES)
+    return json.loads(text)
 
 
 async def fetch_csv(client: httpx.AsyncClient, url: str) -> list[dict]:
-    text = await fetch_html(client, url)
+    text = await fetch_html(client, url, max_bytes=MAX_CSV_BYTES)
     return list(csv.DictReader(io.StringIO(text)))
 
 
@@ -247,7 +351,7 @@ def parse_arena_board(html: str) -> list:
             "price_in": price_in,
             "price_out": price_out,
             "currency": "USD",
-            "source_url": href if href and href.startswith("http") else None,
+            "source_url": public_http_url(href),
         })
     return rows
 
@@ -260,8 +364,6 @@ def parse_board(board: dict, html: str) -> list:
 
 def parse_release_date(html: str) -> str | None:
     """Only explicit model releaseDate; never datePublished/modified/created."""
-    from datetime import date
-
     def dates(payload):
         if isinstance(payload, list):
             for item in payload:
@@ -303,7 +405,7 @@ async def fetch_missing_model_dates(models: list[dict]) -> dict[str, dict[str, s
         url = model.get("source_url") or ""
         if url.startswith("https://modelsage.cn/model/"):
             candidates[model["slug"]].add(url)
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         for board in BOARDS:
             if not board.get("path"):
                 continue
@@ -333,7 +435,7 @@ async def fetch_model_release_dates(urls: list[str]) -> dict[str, str]:
     result: dict[str, str] = {}
     semaphore = asyncio.Semaphore(8)
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         async def fetch_one(url: str) -> None:
             async with semaphore:
                 try:
@@ -513,7 +615,7 @@ async def fetch_livebench_board(board: dict, fetch_cache: dict | None = None) ->
     cached = fetch_cache.get(cache_key) if fetch_cache is not None else None
     if cached is None:
         file_release = release.replace("-", "_")
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             base = f"{LIVEBENCH_URL}/v1"
             table = await fetch_csv(client, f"{base}/table_{file_release}.csv")
             categories = await fetch_json(client, f"{base}/categories_{file_release}.json")
@@ -535,7 +637,7 @@ async def fetch_swe_bench_board(board: dict, fetch_cache: dict | None = None) ->
     cache_key = f"swe_bench:{SWE_BENCH_DATA_URL}"
     data = fetch_cache.get(cache_key) if fetch_cache is not None else None
     if data is None:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             data = await fetch_json(client, SWE_BENCH_DATA_URL)
         if fetch_cache is not None:
             fetch_cache[cache_key] = data
@@ -552,7 +654,7 @@ async def fetch_board(
         from .livebench_v2 import bundle_url, latest_release, upstream_updated_at, parse_board as parse_v2_board
         cache = run_cache if run_cache is not None else {}
         if "release" not in cache:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
+            async with create_http_client() as client:
                 html = await fetch_html(client, LIVEBENCH_URL + "/")
                 bundle = await fetch_html(client, bundle_url(html))
                 release = latest_release(html, bundle)
@@ -575,7 +677,7 @@ async def fetch_board(
         )
     if board.get("kind") in {"aider_polyglot", "evalplus"}:
         from .public_sources import AIDER_DATA_URL, EVALPLUS_DATA_URL, parse_aider_polyglot, parse_evalplus
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             if board["kind"] == "aider_polyglot":
                 rows = parse_aider_polyglot(await fetch_html(client, AIDER_DATA_URL))
             else:
@@ -592,12 +694,12 @@ async def fetch_board(
         return BoardFetchResult(rows=rows)
     if board.get("kind") == "bfcl":
         from .public_sources import BFCL_CSV_URL, parse_bfcl
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             rows = parse_bfcl(await fetch_csv(client, BFCL_CSV_URL))
         return BoardFetchResult(rows=rows)
     if board.get("kind") == "terminal_bench":
         from .public_sources import fetch_terminal_bench_submissions
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             rows = await fetch_terminal_bench_submissions(client, fetch_json)
         return BoardFetchResult(rows=rows)
     if board.get("kind") == "openrouter_usage":
@@ -605,7 +707,7 @@ async def fetch_board(
             OPENROUTER_RANKINGS_URL,
             parse_openrouter_rankings,
         )
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with create_http_client() as client:
             html = await fetch_html(client, OPENROUTER_RANKINGS_URL)
         rows, upstream_updated_at = parse_openrouter_rankings(
             html, today=datetime.now(timezone.utc).date()
@@ -625,7 +727,7 @@ async def fetch_board(
         cache_key = f"benchlm:{BENCHLM_DATA_URL}"
         data = run_cache.get(cache_key) if run_cache is not None else None
         if data is None:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
+            async with create_http_client() as client:
                 payload = await fetch_json(client, BENCHLM_DATA_URL)
                 try:
                     models_payload = await fetch_json(client, BENCHLM_MODELS_URL)
@@ -656,7 +758,7 @@ async def fetch_board(
         cache_key = f"benchleader:{BENCHLEADER_URL}"
         data = run_cache.get(cache_key) if run_cache is not None else None
         if data is None:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
+            async with create_http_client() as client:
                 html = await fetch_html(client, BENCHLEADER_URL)
             data = parse_benchleader(html)
             if run_cache is not None:
@@ -677,7 +779,7 @@ async def fetch_board(
     if board.get("kind") == "swe_bench":
         return BoardFetchResult(rows=await fetch_swe_bench_board(board, run_cache))
     url = f"{BASE_URL}{board['path']}"
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         html = await fetch_html(client, url)
     return BoardFetchResult(rows=parse_board(board, html))
 
@@ -686,7 +788,7 @@ async def fetch_openrouter_catalog_models() -> list[dict]:
     """Fetch OpenRouter's public model metadata without affecting scores."""
     from .public_sources import fetch_openrouter_catalog
 
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         return await fetch_openrouter_catalog(client, fetch_json)
 
 
@@ -737,7 +839,7 @@ def parse_usage_trend(html: str) -> dict:
 
 
 async def fetch_usage_trend() -> dict:
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         html = await fetch_html(client, f"{BASE_URL}/trends")
     return parse_usage_trend(html)
 
@@ -765,7 +867,11 @@ def _parse_article_date(raw: str | None) -> str | None:
     month = _MONTHS.get(match.group(1))
     if not month:
         return None
-    return f"{match.group(3)}-{month:02d}-{int(match.group(2)):02d}"
+    try:
+        parsed = date(int(match.group(3)), month, int(match.group(2)))
+    except ValueError:
+        return None
+    return parsed.isoformat()
 
 
 def parse_aa_articles(html: str) -> list[dict]:
@@ -838,7 +944,7 @@ def parse_aa_article_content(html: str) -> str | None:
 
 
 async def fetch_aa_articles() -> list[dict]:
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with create_http_client() as client:
         html = await fetch_html(client, AA_ARTICLES_URL)
         articles = parse_aa_articles(html)
         semaphore = asyncio.Semaphore(3)

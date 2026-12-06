@@ -16,6 +16,7 @@ const SNAPSHOT_URLS = [
 ];
 
 const SNAPSHOT_TIMEOUT_MS = 12000;
+const MAX_SNAPSHOT_BYTES = 12 * 1024 * 1024;
 const MANIFEST_TIMEOUT_MS = 3500;
 const MANIFEST_GRACE_MS = 250;
 const SNAPSHOT_SOURCE_COOLDOWN_MS = 5 * 60 * 1000;
@@ -205,6 +206,12 @@ const sidebarScrim = document.querySelector(".sidebar-scrim");
 const searchOverlay = document.getElementById("search-overlay");
 const searchInput = document.getElementById("global-search-input");
 const searchResults = document.getElementById("global-search-results");
+let searchTrigger = null;
+let searchRestoreNav = false;
+let searchRestoreNavTrigger = null;
+let navTrigger = null;
+let modalTrigger = null;
+let modalCurrentSlug = "";
 
 init();
 
@@ -218,44 +225,36 @@ async function init() {
   let viewportWidth = window.innerWidth;
   window.addEventListener("hashchange", () => {
     const route = parseHash();
+    const modalOrigin = modalTrigger;
+    const modalAlreadyMatches = !!route.slug && !modal.hidden && modalCurrentSlug === route.slug;
     closeReader();
     closeGlobalSearch(false);
-    closeAppNav();
+    closeAppNav(false);
     if (route.view !== previousView) window.scrollTo({ top: 0, behavior: "instant" });
     previousView = route.view;
-    if (!route.slug) closeModal();
-    render();
+    syncModalForRoute(route);
+    if (modalAlreadyMatches) {
+      markActiveNavigation(route.view);
+      renderDataMeta();
+    } else {
+      render();
+      if (!route.slug || modal.hidden) restoreFocusOrigin(modalOrigin);
+    }
   });
   window.addEventListener("resize", () => {
     if (window.innerWidth === viewportWidth) return;
     viewportWidth = window.innerWidth;
+    syncSidebarAccessibility();
     keepActiveDimensionVisible();
   });
 
   document.querySelectorAll("[data-close-modal]").forEach((node) => {
-    node.addEventListener("click", () => {
-      closeModal();
-      location.hash = "#/";
-    });
+    node.addEventListener("click", dismissModal);
   });
 
   initReader();
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !searchOverlay.hidden) {
-      event.preventDefault();
-      closeGlobalSearch();
-      return;
-    }
-    if (event.key === "Escape" && sidebar.classList.contains("is-open")) {
-      event.preventDefault();
-      closeAppNav();
-      return;
-    }
-    if (event.key === "Escape" && !modal.hidden) {
-      closeModal();
-      location.hash = "#/";
-    }
-  });
+  initModalAccessibility();
+  document.addEventListener("keydown", handleGlobalKeydown);
 
   const cached = await readSnapshotCache();
   if (cached) {
@@ -464,9 +463,10 @@ async function downloadManifestSnapshot(manifest, cached = null) {
   // bytes even if a mirror reproduces the same digest.
   const errors = [];
   const candidates = snapshotPayloadCandidates(manifest.dataUrl);
+  const controller = new AbortController();
   const attempts = candidates.map(async (url) => {
     try {
-      const { snapshot, sha256 } = await fetchSnapshotBytes(url);
+      const { snapshot, sha256 } = await fetchSnapshotBytes(url, controller.signal);
       if (!sha256) throw new Error("浏览器不支持快照完整性校验");
       if (!cacheIntegrityMatches(sha256, sha256, manifest.dataSha256, manifest)) {
         throw new Error("快照校验失败");
@@ -486,10 +486,13 @@ async function downloadManifestSnapshot(manifest, cached = null) {
       if (isSnapshotOlder(snapshot.revision, manifest.revision, snapshot.generatedAt, manifest.generatedAt)) {
         throw new Error("快照修订号低于 manifest");
       }
+      controller.abort();
       return { snapshot, sha256, url };
     } catch (error) {
-      errors.push(error);
-      markSnapshotSource(sourceHealthKey(url), false);
+      if (!controller.signal.aborted) {
+        errors.push(error);
+        markSnapshotSource(sourceHealthKey(url), false);
+      }
       throw error;
     }
   });
@@ -689,8 +692,11 @@ async function fetchTextWithTimeout(url, timeoutMs, headers = {}) {
   }
 }
 
-async function fetchSnapshotBytes(url) {
+async function fetchSnapshotBytes(url, parentSignal = null) {
   const controller = new AbortController();
+  const abortFromParent = () => controller.abort(parentSignal?.reason);
+  if (parentSignal?.aborted) abortFromParent();
+  else parentSignal?.addEventListener("abort", abortFromParent, { once: true });
   const timer = setTimeout(() => controller.abort(), SNAPSHOT_TIMEOUT_MS);
   try {
     const response = await fetch(url, {
@@ -699,12 +705,18 @@ async function fetchSnapshotBytes(url) {
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const declaredLength = asFiniteNumber(response.headers.get("content-length"));
+    if (declaredLength != null && declaredLength > MAX_SNAPSHOT_BYTES) {
+      throw new Error("快照文件超出大小限制");
+    }
     const bytes = await response.arrayBuffer();
+    if (bytes.byteLength > MAX_SNAPSHOT_BYTES) throw new Error("快照文件超出大小限制");
     const snapshot = JSON.parse(new TextDecoder().decode(bytes));
     if (snapshot?.schemaVersion !== 3 || !snapshot.entriesByBoard) throw new Error("快照格式不支持");
     return { snapshot, sha256: await sha256Hex(bytes) };
   } finally {
     clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", abortFromParent);
   }
 }
 
@@ -794,7 +806,7 @@ function normalizeSnapshot(snapshot) {
   const entriesByBoard = Object.fromEntries(
     Object.entries(snapshot.entriesByBoard || {}).map(([slug, entries]) => [
       slug,
-      entries.map(normalizeEntry),
+      (Array.isArray(entries) ? entries : []).map(normalizeEntry),
     ]),
   );
   const models = Object.fromEntries(
@@ -806,17 +818,27 @@ function normalizeSnapshot(snapshot) {
 
   const normalized = {
     ...snapshot,
-    boards: (snapshot.boards || []).map((board) => ({
-      ...board,
-      sourceId: board.source_id || board.sourceId,
-      scoreType: board.score_type || board.scoreType,
-      kind: board.kind,
-      category: board.category,
-      release: board.release,
-      lastSuccessAt: board.last_success_at || board.lastSuccessAt,
-      modelCount: board.model_count,
-      upstreamUpdatedAt: board.evaluation?.upstreamUpdatedAt || null,
-    })),
+    boards: (Array.isArray(snapshot.boards) ? snapshot.boards : []).map((board) => {
+      if (!board || typeof board !== "object") return {};
+      const staleAfterHours = asFiniteNumber(board.health?.staleAfterHours);
+      return {
+        ...board,
+        sourceId: board.source_id || board.sourceId,
+        scoreType: board.score_type || board.scoreType,
+        kind: board.kind,
+        category: board.category,
+        release: board.release,
+        lastSuccessAt: board.last_success_at || board.lastSuccessAt,
+        modelCount: board.model_count,
+        upstreamUpdatedAt: board.evaluation?.upstreamUpdatedAt || null,
+        metric: board.metric && typeof board.metric === "object"
+          ? { ...board.metric, unit: board.metric.unit == null ? null : String(board.metric.unit) }
+          : board.metric,
+        health: board.health && typeof board.health === "object"
+          ? { ...board.health, staleAfterHours: staleAfterHours != null && staleAfterHours > 0 ? staleAfterHours : 48 }
+          : board.health,
+      };
+    }),
     entriesByBoard,
     models,
     usageRanking: snapshot.usageRanking ? {
@@ -825,9 +847,11 @@ function normalizeSnapshot(snapshot) {
       totalTokens: snapshot.usageRanking.total_tokens,
       platformWow: snapshot.usageRanking.platform_wow,
       generatedAt: snapshot.usageRanking.generated_at,
-      entries: (snapshot.usageRanking.entries || []).map((entry) => ({
+      entries: (Array.isArray(snapshot.usageRanking.entries) ? snapshot.usageRanking.entries : []).map((entry) => ({
         ...entry,
         modelUrl: entry.model_url,
+        position: asPositiveInteger(entry.position),
+        share: asFiniteNumber(entry.share),
       })),
     } : null,
     news: snapshot.news ? {
@@ -865,6 +889,9 @@ function normalizeEntry(entry) {
   return {
     ...entry,
     displayName: entry.display_name || entry.displayName || entry.slug,
+    rank: asPositiveInteger(entry.rank),
+    score: asFiniteNumber(entry.score),
+    scoreCi: asFiniteNumber(entry.score_ci ?? entry.confidence_interval ?? entry.confidenceInterval),
     paramsB: entry.params_b,
     contextWindow: entry.context_window,
     releaseDate: entry.release_date,
@@ -897,7 +924,14 @@ function parseHash() {
   if (path === "select") return { view: "select" };
   if (path === "sources") return { view: "sources" };
   if (path === "compare") return { view: "compare" };
-  if (path === "model" && slug) return { view: "leaderboard", slug: decodeURIComponent(slug) };
+  if (path === "model" && slug) {
+    try {
+      const decoded = decodeURIComponent(slug);
+      if (decoded) return { view: "leaderboard", slug: decoded };
+    } catch {
+      // A malformed escape must not interrupt initialization or hashchange.
+    }
+  }
   return { view: "leaderboard" };
 }
 
@@ -906,9 +940,8 @@ function render() {
   const route = parseHash();
   markActiveNavigation(route.view);
   renderDataMeta();
-  if (route.slug && findModel(route.slug)) openModal(route.slug);
+  syncModalForRoute(route);
   if (route.view === "compare") {
-    closeModal();
     app.innerHTML = comparisonTemplate();
     bindComparison();
     return;
@@ -934,6 +967,14 @@ function render() {
 
   app.innerHTML = leaderboardTemplate();
   bindLeaderboard();
+}
+
+function syncModalForRoute(route) {
+  if (route.slug && findModel(route.slug)) {
+    if (modal.hidden || modalCurrentSlug !== route.slug) openModal(route.slug);
+    return;
+  }
+  if (!modal.hidden) closeModal(false);
 }
 
 function markActiveNavigation(view) {
@@ -965,7 +1006,7 @@ function initAppShell() {
     node.addEventListener("click", openAppNav);
   });
   document.querySelectorAll("[data-nav-close]").forEach((node) => {
-    node.addEventListener("click", closeAppNav);
+    node.addEventListener("click", () => closeAppNav(true));
   });
   document.querySelector("[data-clear-compare]")?.addEventListener("click", () => {
     state.comparison = [];
@@ -975,20 +1016,38 @@ function initAppShell() {
     if (parseHash().view === "compare") render();
   });
   renderCompareTray();
+  syncSidebarAccessibility(false);
 }
 
-function openAppNav() {
+function isMobileSidebar() {
+  if (typeof window.matchMedia === "function") return window.matchMedia("(max-width: 940px)").matches;
+  return Number.isFinite(window.innerWidth) && window.innerWidth <= 940;
+}
+
+function syncSidebarAccessibility(open = sidebar.classList.contains("is-open")) {
+  const hidden = !open && isMobileSidebar();
+  sidebar.inert = hidden;
+  if (hidden) sidebar.setAttribute("aria-hidden", "true");
+  else sidebar.removeAttribute("aria-hidden");
+}
+
+function openAppNav(event) {
+  navTrigger = event?.currentTarget || document.activeElement;
   sidebar.classList.add("is-open");
   document.body.classList.add("nav-open");
-  const trigger = document.querySelector("[data-nav-open]");
-  trigger?.setAttribute("aria-expanded", "true");
+  document.querySelectorAll("[data-nav-open]").forEach((node) => node.setAttribute("aria-expanded", "true"));
+  syncSidebarAccessibility(true);
   sidebar.querySelector(".sidebar-close")?.focus();
 }
 
-function closeAppNav() {
+function closeAppNav(restoreFocus = false) {
+  const trigger = navTrigger;
   sidebar.classList.remove("is-open");
   document.body.classList.remove("nav-open");
   document.querySelectorAll("[data-nav-open]").forEach((node) => node.setAttribute("aria-expanded", "false"));
+  syncSidebarAccessibility(false);
+  if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
+  navTrigger = null;
 }
 
 function initGlobalSearch() {
@@ -1037,19 +1096,57 @@ function initGlobalSearch() {
   });
 }
 
-function openGlobalSearch() {
+function resolveSearchTrigger(event) {
+  if (event?.currentTarget?.matches?.("[data-search-open]")) return event.currentTarget;
+  const active = document.activeElement?.closest?.("[data-search-open]");
+  if (active) return active;
+  const triggers = [...document.querySelectorAll("[data-search-open]")];
+  return triggers.find((node) => node.offsetParent !== null) || triggers[0] || null;
+}
+
+function openGlobalSearch(event) {
+  if (searchOverlay.hidden) {
+    searchTrigger = resolveSearchTrigger(event);
+    searchRestoreNav = !!searchTrigger?.closest?.("#app-sidebar") && sidebar.classList.contains("is-open");
+    searchRestoreNavTrigger = searchRestoreNav ? navTrigger : null;
+  }
   searchOverlay.hidden = false;
   document.body.style.overflow = "hidden";
-  closeAppNav();
+  closeAppNav(false);
   renderGlobalSearch(searchInput.value);
-  requestAnimationFrame(() => searchInput.focus());
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => searchInput.focus());
+  else searchInput.focus();
 }
 
 function closeGlobalSearch(restoreFocus = true) {
   if (searchOverlay.hidden) return;
+  const trigger = searchTrigger;
+  const reopenNav = restoreFocus && searchRestoreNav && isMobileSidebar();
+  const restoreNavTrigger = searchRestoreNavTrigger;
+  searchTrigger = null;
+  searchRestoreNav = false;
+  searchRestoreNavTrigger = null;
   searchOverlay.hidden = true;
   document.body.style.overflow = modal.hidden ? "" : "hidden";
-  if (restoreFocus) document.querySelector("[data-search-open]")?.focus({ preventScroll: true });
+  if (reopenNav) openAppNav({ currentTarget: restoreNavTrigger || document.querySelector("[data-nav-open]") });
+  if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function handleGlobalKeydown(event) {
+  if (event.key === "Escape" && !searchOverlay.hidden) {
+    event.preventDefault();
+    closeGlobalSearch();
+    return;
+  }
+  if (event.key === "Escape" && sidebar.classList.contains("is-open")) {
+    event.preventDefault();
+    closeAppNav(true);
+    return;
+  }
+  if (event.key === "Escape" && !modal.hidden) {
+    event.preventDefault();
+    dismissModal();
+  }
 }
 
 function renderGlobalSearch(query = "") {
@@ -1115,9 +1212,12 @@ function focusSearchResult(direction) {
 
 function openSearchModel(slug) {
   if (!slug) return;
+  const trigger = searchTrigger?.closest?.("#app-sidebar") && isMobileSidebar()
+    ? searchRestoreNavTrigger || navTrigger
+    : searchTrigger;
   closeGlobalSearch(false);
   location.hash = `#/model/${encodeURIComponent(slug)}`;
-  openModal(slug);
+  openModal(slug, trigger);
 }
 
 function renderCompareTray() {
@@ -1554,7 +1654,7 @@ function livebenchMatrix() {
             ${entries.map((entry) => `
               <tr tabindex="0" data-slug="${escapeAttr(entry.slug)}">
                 <th scope="row">
-                  <span class="matrix-rank">#${entry.rank || "—"}</span>
+                  <span class="matrix-rank">#${escapeHtml(entry.rank || "—")}</span>
                   <span class="matrix-model">${escapeHtml(entry.displayName)}</span>
                   <span class="matrix-vendor">${escapeHtml(entry.vendor || "未知厂商")}</span>
                 </th>
@@ -1629,14 +1729,14 @@ function tableRows(entries) {
   const scoredCount = entries.filter((entry) => entry.score != null).length;
   return entries.map((entry, index) => {
     const price = blendedPrice(entry);
-    const rank = entry.rank || index + 1;
+    const rank = asPositiveInteger(entry.rank) || index + 1;
     const rankColorValue = rankColor(rank);
     const board = state.snapshot.boardBySlug[state.board] || {};
     const metric = board.metric || {};
     return `
       <tr tabindex="0" data-slug="${escapeAttr(entry.slug)}">
         <td class="rank-cell">
-          <span class="rank-badge" ${rankColorValue ? `style="--rank-color:${rankColorValue}"` : ""}>${rank}</span>
+          <span class="rank-badge" ${rankColorValue ? `style="--rank-color:${rankColorValue}"` : ""}>${escapeHtml(rank)}</span>
         </td>
         <td>
           <div class="model-cell">
@@ -1721,13 +1821,14 @@ function usageBoardTemplate() {
 }
 
 function usageRankingRows(entries, maxTokens, changeBySlug = {}) {
-  return entries.map((entry) => {
+  return entries.map((entry, index) => {
     const change = String(entry.weekly_change || changeBySlug[entry.slug] || "—");
     const changeClass = change.startsWith("+") ? "up" : change.startsWith("-") ? "down" : "";
-    const ratio = Math.max((entry.score || 0) / maxTokens * 100, 1.5);
+    const ratio = Math.max((asFiniteNumber(entry.score) || 0) / maxTokens * 100, 1.5);
+    const rank = asPositiveInteger(entry.rank) || index + 1;
     return `
       <li class="usage-rank-row" tabindex="0" data-slug="${escapeAttr(entry.slug)}">
-        <span class="rank-badge usage-rank-badge">${entry.rank || "—"}</span>
+        <span class="rank-badge usage-rank-badge">${escapeHtml(rank)}</span>
         <span class="usage-rank-model">
           ${vendorIcon(entry.vendor)}
           <span class="usage-rank-copy">
@@ -1755,22 +1856,23 @@ function upstreamDateLabel(board = {}) {
 }
 
 function scoreCell(entry, scoredCount, metric = {}) {
-  if (entry.score == null) {
+  const score = asFiniteNumber(entry.score);
+  if (score == null) {
     return `
       <span class="score-pill" style="--score-color:#5D6675">—</span>
       <span class="score-meter" style="--score-ratio:0%"><i></i></span>
     `;
   }
-  const { min, max } = state.snapshot.scoreRanges[state.board] || { min: entry.score, max: entry.score };
-  const ratio = scoreRatio(entry.score, min, max) * 100;
-  const percentile = topPercentile(entry.rank, scoredCount);
-  const confidenceValue = entry.score_ci ?? entry.confidence_interval ?? entry.confidenceInterval;
+  const { min, max } = state.snapshot.scoreRanges[state.board] || { min: score, max: score };
+  const ratio = scoreRatio(score, min, max) * 100;
+  const percentile = topPercentile(asPositiveInteger(entry.rank), scoredCount);
+  const confidenceValue = asFiniteNumber(entry.scoreCi ?? entry.score_ci ?? entry.confidence_interval ?? entry.confidenceInterval);
   const confidence = confidenceValue != null
-    ? `± ${formatNumber(confidenceValue)}${metric.unit ? ` ${metric.unit}` : ""}`
+    ? `± ${formatNumber(confidenceValue)}${metric.unit ? ` ${escapeHtml(metric.unit)}` : ""}`
     : "";
   return `
-    <span class="score-pill" style="--score-color:${scoreColor(entry.score, min, max)}">${entry.score.toFixed(1)}</span>
-    <span class="score-meter" style="--score-color:${scoreColor(entry.score, min, max)};--score-ratio:${ratio.toFixed(1)}%"><i></i></span>
+    <span class="score-pill" style="--score-color:${scoreColor(score, min, max)}">${score.toFixed(1)}</span>
+    <span class="score-meter" style="--score-color:${scoreColor(score, min, max)};--score-ratio:${ratio.toFixed(1)}%"><i></i></span>
     <small>${[percentile, confidence].filter(Boolean).join(" · ") || "本榜相对位置"}</small>
   `;
 }
@@ -1817,7 +1919,7 @@ function scoreDistribution(entries) {
 function trendsTemplate() {
   const usage = state.snapshot.usageRanking;
   const news = state.snapshot.news;
-  const maxShare = Math.max(...(usage?.entries || []).map((entry) => entry.share || 0), 1);
+  const maxShare = Math.max(...(usage?.entries || []).map((entry) => asFiniteNumber(entry.share) || 0), 1);
 
   return `
     <div class="view-header">
@@ -1838,15 +1940,16 @@ function trendsTemplate() {
         </div>
         <div class="panel-body">
           <div class="usage-list">
-          ${(usage?.entries || []).map((entry) => {
+          ${(usage?.entries || []).map((entry, index) => {
             const slug = modelSlugForName(entry.name);
             const changeClass = (entry.wow || "").startsWith("+") ? "up" : (entry.wow || "").startsWith("-") ? "down" : "";
+            const share = asFiniteNumber(entry.share);
             return `
               <button class="usage-item" type="button" data-slug="${escapeAttr(slug || "")}" data-clickable="${slug ? "true" : "false"}">
-                <span class="usage-position">${entry.position}</span>
+                <span class="usage-position">${escapeHtml(asPositiveInteger(entry.position) || index + 1)}</span>
                 <span class="model-cell">${vendorIcon(entry.name)}<span class="usage-name">${escapeHtml(entry.name)}</span></span>
                 <span class="usage-tokens">${escapeHtml(entry.tokens)}<span class="usage-change ${changeClass}">${escapeHtml(entry.wow || "")}</span></span>
-                <span class="usage-bar" aria-hidden="true"><span style="width:${Math.max((entry.share / maxShare) * 100, 2)}%"></span></span>
+                <span class="usage-bar" aria-hidden="true"><span style="width:${Math.max(((share || 0) / maxShare) * 100, 2)}%"></span></span>
               </button>
             `;
           }).join("")}
@@ -2081,7 +2184,7 @@ function selectTemplate() {
                   <button class="model-chip" type="button" data-slug="${escapeAttr(entry.slug)}">${escapeHtml(entry.displayName)}</button>
                   <span class="score-pill" style="--score-color:${scoreColor(entry.score)}">${entry.score.toFixed(1)}</span>
                 </div>
-                <span class="recommend-detail">${escapeHtml(entry.vendor || "未知厂商")} · ${formatPrice(blendedPrice(entry))} · ${escapeHtml(entry.boardName)} #${entry.rank || "—"}</span>
+                <span class="recommend-detail">${escapeHtml(entry.vendor || "未知厂商")} · ${formatPrice(blendedPrice(entry))} · ${escapeHtml(entry.boardName)} #${escapeHtml(entry.rank || "—")}</span>
                 ${scoreMeter(entry.score)}
               `).join("")}
             </article>
@@ -2104,7 +2207,7 @@ function selectTemplate() {
               ${vendorIcon(entry.vendor)}
               <span class="selection-info">
                 <span class="selection-model">${escapeHtml(entry.displayName)}</span>
-                <span class="latest-meta">${escapeHtml(entry.vendor || "未知厂商")} · ${escapeHtml(releaseDateLabel(entry.releaseDate))} · 综合 #${entry.rank || "—"}</span>
+                <span class="latest-meta">${escapeHtml(entry.vendor || "未知厂商")} · ${escapeHtml(releaseDateLabel(entry.releaseDate))} · 综合 #${escapeHtml(entry.rank || "—")}</span>
               </span>
               <span class="latest-score">
                 <strong>${entry.score == null ? "-" : entry.score.toFixed(1)}</strong>
@@ -2419,7 +2522,7 @@ function bindModelRows(root = document) {
     if (!slug) return;
     const open = () => {
       location.hash = `#/model/${encodeURIComponent(slug)}`;
-      openModal(slug);
+      openModal(slug, node);
     };
     node.addEventListener("click", event => { if (!event.target.closest("button, a, input, select")) open(); });
     node.addEventListener("keydown", (event) => {
@@ -2431,9 +2534,46 @@ function bindModelRows(root = document) {
   });
 }
 
-function openModal(slug) {
+function setModalBackgroundInert(inert) {
+  document.querySelectorAll(".app-shell, .mobile-nav, .compare-tray").forEach((node) => {
+    node.inert = inert;
+  });
+}
+
+function modalFocusableNodes() {
+  return [...modal.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )].filter((node) => !node.hidden && node.offsetParent !== null);
+}
+
+function initModalAccessibility() {
+  modal.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissModal();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const focusable = modalFocusableNodes();
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+}
+
+function openModal(slug, trigger = null) {
   const detail = modelDetail(slug);
   if (!detail) return;
+  if (modal.hidden) modalTrigger = trigger || document.activeElement;
+  modalCurrentSlug = slug;
   modalTitle.textContent = detail.model.displayName;
   modalContent.innerHTML = detailTemplate(detail);
   bindActions(modalContent);
@@ -2444,13 +2584,48 @@ function openModal(slug) {
   modalContent.scrollTop = 0;
   modal.hidden = false;
   document.body.style.overflow = "hidden";
+  setModalBackgroundInert(true);
   modal.querySelector("[data-close-modal].icon-button")?.focus();
 }
 
-function closeModal() {
+function closeModal(restoreFocus = true) {
+  if (modal.hidden) return;
+  const trigger = modalTrigger;
+  modalTrigger = null;
+  modalCurrentSlug = "";
   modal.hidden = true;
   modalContent.innerHTML = "";
+  setModalBackgroundInert(false);
   document.body.style.overflow = "";
+  if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function dismissModal() {
+  if (modal.hidden) return;
+  closeModal();
+  if (!/^#\/model\//.test(location.hash)) return;
+  try {
+    if (typeof history !== "undefined" && typeof history.replaceState === "function") {
+      history.replaceState(history.state, "", "#/");
+      return;
+    }
+  } catch {
+    // Fall through to a normal hash update when history replacement is blocked.
+  }
+  location.hash = "#/";
+}
+
+function restoreFocusOrigin(origin) {
+  if (!origin) return;
+  if (origin.isConnected) {
+    origin.focus({ preventScroll: true });
+    return;
+  }
+  const slug = origin.dataset?.slug;
+  if (!slug) return;
+  const replacement = [...document.querySelectorAll("[data-slug]")]
+    .find((node) => node.dataset.slug === slug);
+  replacement?.focus({ preventScroll: true });
 }
 
 function detailTemplate({ model, scores }) {
@@ -2671,7 +2846,9 @@ function sourceOptions(boards) {
 }
 
 function findModel(slug) {
-  return !!state.snapshot.models[slug] || !!state.snapshot.entriesByModel[slug]?.length;
+  if (!state.snapshot || !slug) return false;
+  return Object.prototype.hasOwnProperty.call(state.snapshot.models, slug)
+    || !!state.snapshot.entriesByModel[slug]?.length;
 }
 
 function modelDetail(slug) {
@@ -2760,8 +2937,21 @@ function releaseDateLabel(value) {
   return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : "发布日期待核实";
 }
 
+function asFiniteNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function asPositiveInteger(value) {
+  const number = asFiniteNumber(value);
+  return Number.isInteger(number) && number > 0 ? number : null;
+}
+
 function formatNumber(value) {
-  return numberFormatter.format(value);
+  const number = asFiniteNumber(value);
+  return number == null ? "—" : numberFormatter.format(number);
 }
 
 function matchesSearchFields(matcher, rawFields, normalizedFields) {
@@ -2795,13 +2985,15 @@ function boardInfo(slug) {
   const noEntries = !(state.snapshot.entriesByBoard[slug] || []).length;
   const source = board.source || (state.snapshot.sources || []).find(x => x.id === board.sourceId) || {};
   const badges = [noEntries && "数据缺失", stale && "缓存过期", missing && "抓取时间未知", (health.error || health.latestAttemptStatus === "error") && "抓取失败", health.anomalies?.length && "变化提醒"].filter(Boolean);
+  const staleAfterHours = asFiniteNumber(health.staleAfterHours);
+  const staleThreshold = staleAfterHours != null && staleAfterHours > 0 ? staleAfterHours : 48;
   return `<details class="board-info" aria-label="数据来源与状态">
     <summary><span class="provenance-label">${escapeHtml(source.name || board.sourceId || board.name || slug)}</span><span class="provenance-time">抓取 ${escapeHtml(success ? formatDate(success) : "时间未知")}</span>${badges.map(x => `<span class="status-badge">${escapeHtml(x)}</span>`).join("")}<span class="disclosure-label">来源与指标说明</span></summary>
     <div class="disclosure-body"><h2>${escapeHtml(board.name || slug)} · ${sourceLink(board.url || source.url, "查看原始榜单")}</h2>
     <p class="muted">跨榜分数不可直接比较，本应用不计算跨榜综合分。</p>
     <p>${escapeHtml(metricExplanation(board))}</p>
     <dl class="time-grid"><div><dt>快照生成时间</dt><dd>${escapeHtml(fullTime(state.snapshot.generatedAt))}</dd></div><div><dt>本榜成功抓取时间</dt><dd>${escapeHtml(fullTime(success))}</dd></div><div><dt>上游评测版本 / 更新时间</dt><dd>${escapeHtml(version || "版本未提供")} / ${escapeHtml(upstreamDateLabel(board))}</dd></div></dl>
-    <p class="${stale || missing || noEntries ? "warning" : "muted"}">${noEntries ? "本榜数据缺失。" : ""}${missing ? "成功抓取时间缺失，无法判断缓存年龄。" : stale ? `抓取缓存已超过 ${health.staleAfterHours || 48} 小时，可能过期。` : "抓取缓存未超过过期阈值。"} 抓取成功不等于上游更新；版本号不是抓取时间。</p>
+    <p class="${stale || missing || noEntries ? "warning" : "muted"}">${noEntries ? "本榜数据缺失。" : ""}${missing ? "成功抓取时间缺失，无法判断缓存年龄。" : stale ? `抓取缓存已超过 ${escapeHtml(staleThreshold)} 小时，可能过期。` : "抓取缓存未超过过期阈值。"} 抓取成功不等于上游更新；版本号不是抓取时间。</p>
     ${health.latestAttemptAt ? `<p class="muted">最近尝试：${escapeHtml(fullTime(health.latestAttemptAt))} · ${escapeHtml(health.latestAttemptStatus || "未知")}</p>` : ""}
     ${health.error ? `<p class="warning">抓取异常：${escapeHtml(health.error)}；保留已有可用数据。</p>` : ""}
     ${(health.anomalies || []).map(x => `<p class="warning">变化提示：${escapeHtml(x.message || x.code || "未知异常")}（不代表已确认的数据错误）</p>`).join("")}

@@ -22,10 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.selects.select
 import okhttp3.OkHttpClient
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Request
-import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -37,9 +34,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.atomic.AtomicReference
 
 enum class SnapshotUpdateStatus { UPDATED, UP_TO_DATE, SKIPPED, ERROR }
 
@@ -47,6 +42,7 @@ data class SnapshotUpdateResult(
     val status: SnapshotUpdateStatus,
     val message: String,
     val addedModels: List<String> = emptyList(),
+    val retryable: Boolean = true,
 )
 
 data class SnapshotInfo(
@@ -124,6 +120,8 @@ class SnapshotStore(private val context: Context) {
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
     private val hashClient = client.newBuilder()
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -134,11 +132,15 @@ class SnapshotStore(private val context: Context) {
     private val _progress = MutableStateFlow<SnapshotSyncProgress?>(null)
     val progress: StateFlow<SnapshotSyncProgress?> = _progress.asStateFlow()
 
+    @Volatile
     private var verified = true
 
     private val _snapshot = MutableStateFlow(initialSnapshot())
-    val snapshot: Snapshot get() = _snapshot.value
+    private val publishedSnapshot = AtomicReference(BoardCacheIdentity(0L, _snapshot.value))
+    val snapshot: Snapshot get() = publishedSnapshot.get().snapshot
+    val snapshotGeneration: Long get() = publishedSnapshot.get().generation
     val snapshotFlow: StateFlow<Snapshot> = _snapshot.asStateFlow()
+    internal fun snapshotCacheIdentity(): BoardCacheIdentity = publishedSnapshot.get()
 
     val isDownloaded: Boolean get() = jsonFile.exists() && hashFile.exists()
 
@@ -149,7 +151,7 @@ class SnapshotStore(private val context: Context) {
         get() = File(context.filesDir, SNAPSHOT_HASH_FILE_NAME)
 
     fun info(): SnapshotInfo {
-        val snapshot = _snapshot.value
+        val snapshot = this.snapshot
         return SnapshotInfo(
             generatedAt = snapshot.generatedAt,
             sourceId = snapshot.source?.id.orEmpty(),
@@ -160,6 +162,12 @@ class SnapshotStore(private val context: Context) {
     }
 
     fun updateFromBytes(data: Snapshot) {
+        publishSnapshot(data)
+    }
+
+    private fun publishSnapshot(data: Snapshot) {
+        val nextGeneration = publishedSnapshot.get().generation + 1L
+        publishedSnapshot.set(BoardCacheIdentity(nextGeneration, data))
         _snapshot.value = data
     }
 
@@ -185,9 +193,25 @@ class SnapshotStore(private val context: Context) {
         _checkState.value = _checkState.value.copy(checking = true)
         _progress.value = SnapshotSyncProgress(SnapshotSyncPhase.CONNECTING)
         return try {
+            snapshotSourceUrlError(url)?.let { error ->
+                return SnapshotUpdateResult(
+                    SnapshotUpdateStatus.ERROR,
+                    error,
+                    retryable = false,
+                )
+            }
             val startedAt = System.currentTimeMillis()
+            val sourceIdentity = snapshotSourceIdentity(url)
+            val storedSourceIdentity = prefs.getString(PREF_SNAPSHOT_SOURCE_KEY, null)
+            val sameSource = storedSourceIdentity != null && storedSourceIdentity == sourceIdentity
             val result = withContext(Dispatchers.IO) {
-                refreshRemote(url, startedAt, allowOlderRevision)
+                refreshRemote(
+                    url = url,
+                    startedAt = startedAt,
+                    allowOlderRevision = allowOlderRevision,
+                    sourceIdentity = sourceIdentity,
+                    sameSource = sameSource,
+                )
             }
             val checkedAt = System.currentTimeMillis()
             val recordedCheckedAt = if (
@@ -210,10 +234,16 @@ class SnapshotStore(private val context: Context) {
         url: String,
         startedAt: Long,
         allowOlderRevision: Boolean,
+        sourceIdentity: String,
+        sameSource: Boolean,
     ): SnapshotUpdateResult {
         val candidates = snapshotSourceCandidates(url, prefs.getString(PREFERRED_HOST_KEY, null))
         if (candidates.isEmpty()) {
-            return SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
+            return SnapshotUpdateResult(
+                SnapshotUpdateStatus.ERROR,
+                "快照地址不受支持",
+                retryable = false,
+            )
         }
         var lastError: Exception? = null
         try {
@@ -231,9 +261,10 @@ class SnapshotStore(private val context: Context) {
                 shouldRejectSnapshotRevision(
                     incomingRevision = newestManifest.manifest.revision,
                     incomingGeneratedAt = newestManifest.manifest.generatedAt,
-                    currentRevision = _snapshot.value.revision,
-                    currentGeneratedAt = _snapshot.value.generatedAt,
+                    currentRevision = if (sameSource) snapshot.revision else null,
+                    currentGeneratedAt = if (sameSource) snapshot.generatedAt else null,
                     allowOlder = allowOlderRevision,
+                    sameSource = sameSource,
                 )
             ) {
                 return SnapshotUpdateResult(
@@ -241,9 +272,9 @@ class SnapshotStore(private val context: Context) {
                     "已是最新，忽略较旧镜像（${elapsedSeconds(startedAt)} 秒）",
                 )
             }
-            if (newestManifest != null && newestManifest.manifest.matches(
+            if (newestManifest != null && sameSource && newestManifest.manifest.matches(
                     currentHash = currentHash(),
-                    currentRevision = _snapshot.value.revision,
+                    currentRevision = snapshot.revision,
                 )
             ) {
                 return SnapshotUpdateResult(
@@ -256,18 +287,23 @@ class SnapshotStore(private val context: Context) {
             val hashProbe = if (newestManifest != null) {
                 SnapshotHashProbe(newestManifest.manifest.dataSha256, newestManifest.source)
             } else {
-                probeLegacyHash(candidates, startedAt)
-                    ?: throw IllegalStateException("所有权威数据源均未返回可用校验值")
+                val outcome = probeLegacyHash(candidates, startedAt)
+                outcome.probe ?: if (outcome.retryable) {
+                    throw RetryableProbeException("所有权威数据源暂时不可用")
+                } else {
+                    throw NonRetryableNetworkException("所有权威数据源均未返回可用校验值")
+                }
             }
             val authoritativeHash = hashProbe.hash
-            val currentHash = currentHash()
+            val currentHash = if (sameSource) currentHash() else null
             if (
+                sameSource &&
                 shouldSkipSnapshotDownload(authoritativeHash, currentHash) &&
                 (
                     newestManifest == null ||
                         newestManifest.manifest.matches(
                             currentHash = currentHash,
-                            currentRevision = _snapshot.value.revision,
+                            currentRevision = snapshot.revision,
                         )
                     )
             ) {
@@ -321,6 +357,8 @@ class SnapshotStore(private val context: Context) {
                         manifestRevision = newestManifest?.manifest?.revision,
                         requireManifestRevisionMatch = newestManifest != null,
                         requirePayloadRevision = newestManifest?.manifest?.revision != null,
+                        allowOlderRevisionComparison = sameSource,
+                        sourceIdentity = sourceIdentity,
                     )
                     rememberPreferredHost(candidate)
                     return result.copy(message = "${result.message}（${elapsedSeconds(startedAt)} 秒）")
@@ -344,7 +382,12 @@ class SnapshotStore(private val context: Context) {
             val tried = candidates.size
             return SnapshotUpdateResult(
                 SnapshotUpdateStatus.ERROR,
-                "同步失败（已尝试 $tried 个数据源，${elapsedSeconds(startedAt)} 秒）。已保留现有榜单，可稍后重试。",
+                if (isRetryableNetworkFailure(exc)) {
+                    "同步失败（已尝试 $tried 个数据源，${elapsedSeconds(startedAt)} 秒）。已保留现有榜单，可稍后重试。"
+                } else {
+                    "快照配置或清单无效（已尝试 $tried 个数据源，${elapsedSeconds(startedAt)} 秒）。已保留现有榜单。"
+                },
+                retryable = isRetryableNetworkFailure(exc),
             )
         }
     }
@@ -426,8 +469,11 @@ class SnapshotStore(private val context: Context) {
     private suspend fun probeLegacyHash(
         candidates: List<SnapshotSource>,
         startedAt: Long,
-    ): SnapshotHashProbe? = supervisorScope {
+    ): LegacyHashProbeOutcome = supervisorScope {
         val authoritativeCandidates = candidates.filter { it.isManifestAuthority }
+        if (authoritativeCandidates.isEmpty()) {
+            return@supervisorScope LegacyHashProbeOutcome(null, retryable = false)
+        }
         val probes = authoritativeCandidates.map { candidate ->
             candidate to async(Dispatchers.IO) {
                 try {
@@ -439,32 +485,49 @@ class SnapshotStore(private val context: Context) {
                     ).decodeToString()
                     val hash = parseHash(text).takeIf { it.isNotBlank() }
                         ?: throw IllegalStateException("校验文件为空")
-                    Result.success(hash)
+                    hash
                 } catch (exc: CancellationException) {
                     throw exc
                 } catch (exc: Exception) {
-                    Result.failure<String>(exc)
+                    exc
                 }
             }
         }
         val pending = probes.map { it.second }.toMutableSet()
+        val failures = mutableListOf<Throwable>()
         while (pending.isNotEmpty()) {
             val completed = withTimeoutOrNull(12_000L) {
-                select<Triple<SnapshotSource, Deferred<Result<String>>, Result<String>>> {
+                select<Triple<SnapshotSource, Deferred<Any>, Any>> {
                     probes.filter { it.second in pending }.forEach { (source, deferred) ->
                         deferred.onAwait { Triple(source, deferred, it) }
                     }
                 }
             }
-            if (completed == null) break
+            if (completed == null) {
+                failures += IOException("校验文件探测超时")
+                break
+            }
             pending.remove(completed.second)
-            completed.third.getOrNull()?.takeIf(::isSha256)?.let { hash ->
+            val value = completed.third
+            if (value is String && isSha256(value)) {
                 pending.forEach { it.cancel() }
-                return@supervisorScope SnapshotHashProbe(hash, completed.first)
+                return@supervisorScope LegacyHashProbeOutcome(
+                    SnapshotHashProbe(value, completed.first),
+                    retryable = false,
+                )
+            }
+            if (value is Throwable) {
+                failures += value
             }
         }
-        null
+        val retryable = failures.any(::isRetryableNetworkFailure)
+        LegacyHashProbeOutcome(null, retryable)
     }
+
+    private data class LegacyHashProbeOutcome(
+        val probe: SnapshotHashProbe?,
+        val retryable: Boolean,
+    )
 
     /** 校验通过后写入本地并返回结果；只有内容真的变化才报告更新。 */
     private fun applySnapshot(
@@ -474,10 +537,12 @@ class SnapshotStore(private val context: Context) {
         manifestRevision: Long? = null,
         requireManifestRevisionMatch: Boolean = false,
         requirePayloadRevision: Boolean = false,
+        allowOlderRevisionComparison: Boolean = true,
+        sourceIdentity: String? = null,
     ): SnapshotUpdateResult {
         val parsed = parse(jsonBytes) ?: throw IllegalStateException("snapshot parse failed")
-        if (parsed.schemaVersion !in 1..3 || parsed.boards.isEmpty()) {
-            throw IllegalStateException("unsupported snapshot schema ${parsed.schemaVersion}")
+        snapshotValidationError(parsed)?.let { error ->
+            throw NonRetryableNetworkException(error)
         }
         if (!snapshotPayloadRevisionMatchesManifest(
                 payloadRevision = parsed.revision,
@@ -491,9 +556,10 @@ class SnapshotStore(private val context: Context) {
         if (shouldRejectSnapshotRevision(
                 incomingRevision = parsed.revision,
                 incomingGeneratedAt = parsed.generatedAt,
-                currentRevision = _snapshot.value.revision,
-                currentGeneratedAt = _snapshot.value.generatedAt,
+                currentRevision = if (allowOlderRevisionComparison) snapshot.revision else null,
+                currentGeneratedAt = if (allowOlderRevisionComparison) snapshot.generatedAt else null,
                 allowOlder = allowOlderRevision,
+                sameSource = allowOlderRevisionComparison,
             )
         ) {
             return SnapshotUpdateResult(
@@ -503,7 +569,7 @@ class SnapshotStore(private val context: Context) {
         }
 
         // 与旧快照对比找出新增模型；旧快照为空（首装）时不提示，避免全部算作新增。
-        val previousSlugs = _snapshot.value.models.keys
+        val previousSlugs = if (allowOlderRevisionComparison) snapshot.models.keys else emptySet()
         val addedModels = if (previousSlugs.isEmpty()) {
             emptyList()
         } else {
@@ -513,9 +579,11 @@ class SnapshotStore(private val context: Context) {
         }
 
         writeSnapshotAtomically(jsonBytes, "$expectedHash  $SNAPSHOT_FILE_NAME\n")
-        prefs.edit().putInt(SNAPSHOT_APP_VERSION_KEY, BuildConfig.VERSION_CODE).apply()
+        val editor = prefs.edit().putInt(SNAPSHOT_APP_VERSION_KEY, BuildConfig.VERSION_CODE)
+        sourceIdentity?.let { editor.putString(PREF_SNAPSHOT_SOURCE_KEY, it) }
+        editor.apply()
         verified = true
-        _snapshot.value = parsed
+        publishSnapshot(parsed)
         return SnapshotUpdateResult(
             SnapshotUpdateStatus.UPDATED,
             "已同步新快照；各榜抓取状态与上游版本请查看榜单说明",
@@ -538,16 +606,13 @@ class SnapshotStore(private val context: Context) {
         sourceLabel: String = "",
         onProgress: ((Long, Long) -> Unit)? = null,
         httpClient: OkHttpClient = client,
-    ): ByteArray = suspendCancellableCoroutine { continuation ->
-        val acceptsGithubContents = hostOf(url) == "api.github.com"
-        val request = runCatching {
-            Request.Builder()
-                .url(url)
-        }.getOrElse { exc ->
-            continuation.resumeWithException(exc)
-            return@suspendCancellableCoroutine
-        }
-        val builtRequest = request
+    ): ByteArray = withContext(Dispatchers.IO) {
+        if (sourceLabel.isBlank()) throw UnsafeHttpsUrlException("快照请求缺少来源标签")
+        val safeUrl = parseSafeHttpsUrl(url)
+            ?: throw UnsafeHttpsUrlException("快照请求地址必须使用不含凭据的 HTTPS：$url")
+        val acceptsGithubContents = safeUrl.host == "api.github.com"
+        val request = Request.Builder()
+            .url(safeUrl)
             .header(
                 "Accept",
                 if (acceptsGithubContents) "application/vnd.github.raw+json" else "application/vnd.github.raw",
@@ -556,50 +621,25 @@ class SnapshotStore(private val context: Context) {
             .header("Cache-Control", "no-cache")
             .header("Pragma", "no-cache")
             .build()
-        val call = httpClient.newCall(builtRequest)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, exc: IOException) {
-                if (continuation.isActive) {
-                    continuation.resumeWithException(exc)
-                }
+        httpClient.executeHttpsFollowingRedirects(request).use { response ->
+            if (!response.isSuccessful) {
+                throw HttpStatusException(response.code, safeUrl.toString())
             }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    response.use {
-                        if (!it.isSuccessful) throw IllegalStateException("HTTP ${it.code}")
-                        val body = it.body ?: throw IllegalStateException("空响应")
-                        val bytes = if (onProgress == null) {
-                            body.bytes()
-                        } else {
-                            // 透明 gzip 解压后 contentLength 常为 -1，因此按累计字节展示进度。
-                            val total = body.contentLength()
-                            val buffer = ByteArray(64 * 1024)
-                            val out = java.io.ByteArrayOutputStream(
-                                total.coerceAtLeast(0L).toInt().coerceAtMost(8 * 1024 * 1024),
-                            )
-                            var received = 0L
-                            body.byteStream().use { input ->
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    if (read > 0) {
-                                        out.write(buffer, 0, read)
-                                        received += read
-                                        onProgress(received, total)
-                                    }
-                                }
-                            }
-                            out.toByteArray()
-                        }
-                        if (continuation.isActive) continuation.resume(bytes)
-                    }
-                } catch (exc: Exception) {
-                    if (continuation.isActive) continuation.resumeWithException(exc)
-                }
+            val body = response.body ?: throw IllegalStateException("空响应")
+            val limit = if (onProgress == null) {
+                MAX_SNAPSHOT_METADATA_BYTES
+            } else {
+                MAX_SNAPSHOT_RESPONSE_BYTES
             }
-        })
+            readLimitedBytes(
+                input = body.byteStream(),
+                maxBytes = limit,
+                declaredLength = body.contentLength(),
+                onChunk = { received, total ->
+                    onProgress?.invoke(received, total.takeIf { it > 0 } ?: 0L)
+                },
+            )
+        }
     }
 
     private fun initialSnapshot(): Snapshot {
@@ -616,25 +656,36 @@ class SnapshotStore(private val context: Context) {
             prefs.edit().putInt(SNAPSHOT_APP_VERSION_KEY, BuildConfig.VERSION_CODE).apply()
         }
         if (!discardDownloaded) readDownloaded()?.let { return it }
-        val bytes = context.assets.open(ASSET_SNAPSHOT_FILE).use { it.readBytes() }
+        val bytes = context.assets.open(ASSET_SNAPSHOT_FILE).use {
+            readLimitedBytes(it, MAX_SNAPSHOT_RESPONSE_BYTES)
+        }
         val expectedHash = runCatching {
-            parseHash(context.assets.open(ASSET_SNAPSHOT_HASH).use { it.readBytes().decodeToString() })
+            context.assets.open(ASSET_SNAPSHOT_HASH).use {
+                parseHash(readLimitedBytes(it, 1024L).decodeToString())
+            }.takeIf(::isSha256)
         }.getOrNull()
-        verified = expectedHash == null || verify(bytes, expectedHash)
-        return parse(bytes) ?: Snapshot()
+        verified = expectedHash != null && verify(bytes, expectedHash)
+        return parse(bytes)
+            ?.takeIf { snapshotValidationError(it) == null }
+            ?: Snapshot()
     }
 
     private fun readDownloaded(): Snapshot? {
         if (!jsonFile.exists() || !hashFile.exists()) return null
         return runCatching {
-            val bytes = jsonFile.readBytes()
-            if (!verify(bytes, parseHash(hashFile.readText(Charsets.US_ASCII)))) {
+            val bytes = jsonFile.inputStream().use {
+                readLimitedBytes(it, MAX_SNAPSHOT_RESPONSE_BYTES, jsonFile.length())
+            }
+            val storedHash = hashFile.inputStream().use {
+                parseHash(readLimitedBytes(it, 1024L).decodeToString())
+            }
+            if (!verify(bytes, storedHash)) {
                 jsonFile.delete()
                 hashFile.delete()
                 verified = false
                 null
             } else {
-                parse(bytes)
+                parse(bytes)?.takeIf { snapshotValidationError(it) == null }
             }
         }.getOrNull().also {
             if (it == null) {
@@ -778,6 +829,7 @@ class SnapshotStore(private val context: Context) {
         const val DAILY_UPDATE_WORK = "snapshot-daily-update"
         const val SNAPSHOT_APP_VERSION_KEY = "snapshot_app_version"
         private const val PREFERRED_HOST_KEY = "preferred_host"
+        private const val PREF_SNAPSHOT_SOURCE_KEY = "snapshot_source_identity"
         const val FOREGROUND_CHECK_MINUTES = 15
 
         fun shouldDiscardDownloadedSnapshot(recordedVersionCode: Int, currentVersionCode: Int): Boolean =
@@ -841,8 +893,10 @@ class SnapshotStore(private val context: Context) {
             currentRevision: Long?,
             currentGeneratedAt: String?,
             allowOlder: Boolean,
+            sameSource: Boolean = true,
         ): Boolean {
             if (allowOlder) return false
+            if (!sameSource) return false
             if (
                 incomingRevision != null &&
                 parseSnapshotRevision(incomingRevision.toString()) == null

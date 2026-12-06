@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
@@ -37,10 +40,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +70,11 @@ fun RelayScreen(
     ),
 ) {
     val state by vm.state.collectAsState()
-    var selectedModel by remember { mutableStateOf<RelayModelRank?>(null) }
+    var selectedRemoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedModel = state.ranking?.models?.firstOrNull { it.remoteId == selectedRemoteId }
+    LaunchedEffect(selectedRemoteId, state.ranking) {
+        if (selectedRemoteId != null && selectedModel == null) selectedRemoteId = null
+    }
 
     Scaffold(
         topBar = {
@@ -101,7 +109,7 @@ fun RelayScreen(
                     trailingIcon = if (state.relayUrls.isNotEmpty()) {
                         {
                             Box {
-                                var savedUrlsExpanded by remember { mutableStateOf(false) }
+                                var savedUrlsExpanded by rememberSaveable { mutableStateOf(false) }
                                 IconButton(onClick = { savedUrlsExpanded = true }) {
                                     Icon(
                                         Icons.Filled.ArrowDropDown,
@@ -212,20 +220,15 @@ fun RelayScreen(
                     )
                 }
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RelayFilter.entries.forEach { filter ->
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(end = 8.dp),
+                    ) {
+                        items(RelayFilter.entries, key = { it.name }) { filter ->
                             FilterChip(
                                 selected = state.filter == filter,
                                 onClick = { vm.setFilter(filter) },
-                                label = {
-                                    Text(
-                                        filter.label,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 92.dp),
-                                    )
-                                },
+                                label = { Text(filter.label, maxLines = 1) },
                             )
                         }
                     }
@@ -249,7 +252,7 @@ fun RelayScreen(
                     ) { index ->
                         RelayModelRow(
                             model = visible[index],
-                            onClick = { selectedModel = visible[index] },
+                            onClick = { selectedRemoteId = visible[index].remoteId },
                         )
                     }
                 }
@@ -260,7 +263,7 @@ fun RelayScreen(
     selectedModel?.let { model ->
         RelayModelDetailSheet(
             model = model,
-            onDismiss = { selectedModel = null },
+            onDismiss = { selectedRemoteId = null },
         )
     }
 }
@@ -348,6 +351,7 @@ private fun RelayModelDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

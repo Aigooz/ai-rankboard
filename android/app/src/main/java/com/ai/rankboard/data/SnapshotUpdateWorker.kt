@@ -28,7 +28,9 @@ class SnapshotUpdateWorker(
                 }
                 Result.success()
             }
-            SnapshotUpdateStatus.ERROR -> Result.retry()
+            SnapshotUpdateStatus.ERROR -> {
+                if (result.retryable) Result.retry() else Result.failure()
+            }
             SnapshotUpdateStatus.UP_TO_DATE,
             SnapshotUpdateStatus.SKIPPED -> Result.success()
         }

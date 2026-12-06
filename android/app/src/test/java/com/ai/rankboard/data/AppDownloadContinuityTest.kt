@@ -16,5 +16,9 @@ class AppDownloadContinuityTest {
         assertTrue(source.contains("onProgress(DownloadProgress(bytesRead, totalBytes, bytesPerSecond))"))
         assertTrue(source.contains("APK 下载不完整"))
         assertTrue(source.contains("APK SHA-256 校验失败"))
+        assertTrue(source.contains("File.createTempFile(\"update-\", \".apk.part\", directory)"))
+        assertTrue(source.contains("replaceVerifiedApk(temporary, target)"))
+        assertFalse(source.contains("apkFile.delete()"))
+        assertTrue(source.contains(".callTimeout(5, TimeUnit.MINUTES)"))
     }
 }

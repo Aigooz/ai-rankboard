@@ -23,6 +23,7 @@ MIRROR_URLS = [
 ]
 ROOT = Path(__file__).resolve().parents[1]
 GRADLE_PATH = ROOT / "android/app/build.gradle.kts"
+IOS_PROJECT_PATH = ROOT / "ios/project.yml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 
 SEMVER_PATTERN = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z")
@@ -87,6 +88,44 @@ def read_source_version(gradle):
         patch=components["PATCH"],
     )
     version_code(source)
+    return source
+
+
+def read_ios_version(project):
+    patterns = {
+        "MARKETING_VERSION": r"(?m)^\s*MARKETING_VERSION:\s*([^\s#]+)\s*(?:#.*)?$",
+        "CURRENT_PROJECT_VERSION": r"(?m)^\s*CURRENT_PROJECT_VERSION:\s*([^\s#]+)\s*(?:#.*)?$",
+    }
+    values = {}
+    for field, pattern in patterns.items():
+        matches = re.findall(pattern, project)
+        if len(matches) != 1:
+            raise ValueError(f"Cannot read exactly one iOS {field} value")
+        values[field] = matches[0]
+
+    marketing_version = parse_version(values["MARKETING_VERSION"])
+    if not re.fullmatch(r"[1-9]\d*", values["CURRENT_PROJECT_VERSION"]):
+        raise ValueError("iOS CURRENT_PROJECT_VERSION must be a positive integer")
+    return marketing_version, int(values["CURRENT_PROJECT_VERSION"])
+
+
+def validate_ios_version(project, source):
+    marketing_version, build_number = read_ios_version(project)
+    expected_build_number = version_code(source)
+    if marketing_version != source:
+        raise ValueError(
+            f"iOS MARKETING_VERSION {marketing_version.name} does not match Android {source.name}"
+        )
+    if build_number != expected_build_number:
+        raise ValueError(
+            "iOS CURRENT_PROJECT_VERSION must match the Android versionCode "
+            f"{expected_build_number}, got {build_number}"
+        )
+
+
+def load_source_version():
+    source = read_source_version(GRADLE_PATH.read_text(encoding="utf-8"))
+    validate_ios_version(IOS_PROJECT_PATH.read_text(encoding="utf-8"), source)
     return source
 
 
@@ -202,7 +241,7 @@ def download(url, destination, limit):
 
 
 def prepare(output, previous_version=None):
-    source = read_source_version(GRADLE_PATH.read_text(encoding="utf-8"))
+    source = load_source_version()
     changelog = CHANGELOG_PATH.read_text(encoding="utf-8")
     validate_changelog_version(changelog, source)
     if previous_version is not None:
@@ -255,7 +294,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "dist/release")
     args = parser.parse_args()
     try:
-        source = read_source_version(GRADLE_PATH.read_text(encoding="utf-8"))
+        source = load_source_version()
         if args.print_version:
             print(source.name)
         else:

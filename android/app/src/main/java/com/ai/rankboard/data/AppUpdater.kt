@@ -11,13 +11,17 @@ import com.ai.rankboard.BuildConfig
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -44,6 +48,7 @@ data class AppUpdateResult(
     val status: AppUpdateStatus,
     val message: String,
     val info: AppUpdateInfo? = null,
+    val retryable: Boolean = true,
 )
 
 data class DownloadProgress(
@@ -78,10 +83,14 @@ object AppUpdater {
 
     suspend fun checkUpdate(context: Context, url: String): AppUpdateResult {
         if (url.isBlank()) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "未配置应用更新地址")
+            return AppUpdateResult(AppUpdateStatus.ERROR, "未配置应用更新地址", retryable = false)
         }
-        if (!url.startsWith("https://", ignoreCase = true)) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "应用更新地址必须使用 HTTPS")
+        if (!isSafeHttpsUrl(url)) {
+            return AppUpdateResult(
+                AppUpdateStatus.ERROR,
+                "应用更新地址必须使用不含凭据的 HTTPS",
+                retryable = false,
+            )
         }
 
         return withContext(Dispatchers.IO) {
@@ -92,12 +101,12 @@ object AppUpdater {
                         AppUpdateStatus.UP_TO_DATE,
                         "应用已是最新版本 v${BuildConfig.VERSION_NAME}",
                     )
-                } else if (info.apkUrl.isBlank() || !info.apkUrl.startsWith("https://", true)) {
-                    throw IllegalStateException("更新清单缺少有效的 APK 地址")
-                } else if (info.sha256.isBlank()) {
-                    throw IllegalStateException("更新清单缺少 APK SHA-256")
                 } else {
+                    validateUpdateInfo(info)
                     val sizeBytes = if (info.sizeBytes > 0) info.sizeBytes else remoteFileSize(info.apkUrl)
+                    if (sizeBytes > MAX_APK_BYTES) {
+                        throw NonRetryableNetworkException("APK 超过 ${MAX_APK_BYTES} 字节上限")
+                    }
                     AppUpdateResult(
                         AppUpdateStatus.AVAILABLE,
                         "发现新版本 v${info.versionName.ifBlank { info.versionCode.toString() }}",
@@ -108,7 +117,7 @@ object AppUpdater {
                 throw exc
             } catch (exc: Exception) {
                 android.util.Log.w("AppUpdater", "Update check failed", exc)
-                AppUpdateResult(AppUpdateStatus.ERROR, "暂时无法连接更新服务，请检查网络后重试")
+                updateErrorResult(exc, "暂时无法连接更新服务，请检查网络后重试")
             }
         }
     }
@@ -124,11 +133,9 @@ object AppUpdater {
                 "应用已是最新版本 v${BuildConfig.VERSION_NAME}",
             )
         }
-        if (info.apkUrl.isBlank() || !info.apkUrl.startsWith("https://", ignoreCase = true)) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "更新清单缺少有效的 APK 地址")
-        }
-        if (info.sha256.isBlank()) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "更新清单缺少 APK SHA-256")
+        val validationError = updateInfoValidationError(info)
+        if (validationError != null) {
+            return AppUpdateResult(AppUpdateStatus.ERROR, validationError, retryable = false)
         }
 
         return withContext(Dispatchers.IO) {
@@ -143,17 +150,21 @@ object AppUpdater {
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: Exception) {
-                AppUpdateResult(AppUpdateStatus.ERROR, exc.message ?: "应用更新失败")
+                updateErrorResult(exc, "应用更新失败")
             }
         }
     }
 
     suspend fun prepareUpdate(context: Context, url: String): AppUpdateResult {
         if (url.isBlank()) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "未配置应用更新地址")
+            return AppUpdateResult(AppUpdateStatus.ERROR, "未配置应用更新地址", retryable = false)
         }
-        if (!url.startsWith("https://", ignoreCase = true)) {
-            return AppUpdateResult(AppUpdateStatus.ERROR, "应用更新地址必须使用 HTTPS")
+        if (!isSafeHttpsUrl(url)) {
+            return AppUpdateResult(
+                AppUpdateStatus.ERROR,
+                "应用更新地址必须使用不含凭据的 HTTPS",
+                retryable = false,
+            )
         }
 
         return withContext(Dispatchers.IO) {
@@ -166,15 +177,7 @@ object AppUpdater {
                         "应用已是最新版本 v${BuildConfig.VERSION_NAME}",
                     )
                 }
-                if (info.apkUrl.isBlank()) {
-                    throw IllegalStateException("更新清单缺少 APK 地址")
-                }
-                if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
-                    throw IllegalStateException("APK 地址必须使用 HTTPS")
-                }
-                if (info.sha256.isBlank()) {
-                    throw IllegalStateException("更新清单缺少 APK SHA-256")
-                }
+                validateUpdateInfo(info)
 
                 downloadAndVerify(context, info)
                 AppUpdateResult(
@@ -185,7 +188,7 @@ object AppUpdater {
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: Exception) {
-                AppUpdateResult(AppUpdateStatus.ERROR, exc.message ?: "应用更新失败")
+                updateErrorResult(exc, "应用更新失败")
             }
         }
     }
@@ -204,12 +207,7 @@ object AppUpdater {
             val apkFile = apkFile(context)
             if (reuseVerifiedApk(context, apkFile, info)) return
 
-            apkFile.delete()
             downloadWithFallback(context, info, onProgress)
-            if (!sha256(apkFile).equals(info.sha256, ignoreCase = true)) {
-                throw IllegalStateException("APK SHA-256 校验失败")
-            }
-            verifyArchive(context, apkFile, info.versionCode)
         }
     }
 
@@ -218,17 +216,11 @@ object AppUpdater {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         val hashMatches = runCatching { sha256(apkFile).equals(info.sha256, ignoreCase = true) }
             .getOrDefault(false)
-        if (!hashMatches) {
-            apkFile.delete()
-            return false
-        }
+        if (!hashMatches) return false
         val versionMatches = runCatching {
             verifyArchive(context, apkFile, info.versionCode)
             true
         }.getOrDefault(false)
-        if (!versionMatches) {
-            apkFile.delete()
-        }
         return versionMatches
     }
 
@@ -271,8 +263,7 @@ object AppUpdater {
     }
 
     private fun manifestCandidates(url: String): List<String> {
-        val separator = if (url.contains('?')) "&" else "?"
-        val freshUrl = "$url${separator}t=${System.currentTimeMillis()}"
+        val freshUrl = withCacheBust(url, System.currentTimeMillis())
         return buildList {
             add(freshUrl)
             if (url.contains("raw.githubusercontent.com", ignoreCase = true)) {
@@ -286,47 +277,58 @@ object AppUpdater {
         var lastError: Exception? = null
         for (candidate in manifestCandidates(url)) {
             try {
-                return parseManifest(httpBytes(candidate))
-                    ?.takeIf { it.versionCode > 0 && it.versionName.isNotBlank() }
-                    ?: throw IllegalStateException("更新清单无效")
+                val info = parseManifest(httpBytes(candidate))
+                    ?: throw NonRetryableNetworkException("更新清单解析失败")
+                if (info.versionCode <= 0 || info.versionName.isBlank()) {
+                    throw NonRetryableNetworkException("更新清单缺少 versionCode/versionName")
+                }
+                return info
             } catch (exc: Exception) {
                 lastError = exc
             }
         }
-        throw lastError ?: IllegalStateException("更新清单解析失败")
+        throw lastError ?: NonRetryableNetworkException("更新清单解析失败")
     }
 
     private fun httpBytes(url: String): ByteArray {
+        val safeUrl = parseSafeHttpsUrl(url)
+            ?: throw UnsafeHttpsUrlException("更新地址必须使用不含凭据的 HTTPS：$url")
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
         val request = Request.Builder()
-            .url(url)
+            .url(safeUrl)
             .header("User-Agent", "AI-Rankboard-Updater/${BuildConfig.VERSION_NAME}")
             .header("Cache-Control", "no-cache")
             .header("Pragma", "no-cache")
             .build()
-        client.newCall(request).execute().use { response ->
+        client.executeHttpsFollowingRedirects(request).use { response ->
             if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code} for $url")
+                throw HttpStatusException(response.code, safeUrl.toString())
             }
-            return response.body?.bytes() ?: throw IllegalStateException("空响应：$url")
+            val body = response.body ?: throw NonRetryableNetworkException("空响应：$url")
+            return body.bytesLimited(MAX_APP_UPDATE_MANIFEST_BYTES)
         }
     }
 
     private suspend fun downloadApk(
         context: Context,
+        target: File,
+        info: AppUpdateInfo,
         rawUrl: String,
-        fallbackSize: Long,
         onProgress: suspend (DownloadProgress) -> Unit,
     ) {
-        val target = apkFile(context)
-        // CDN 会按完整 URL 缓存，APK 下载与清单一样带时间戳穿透，避免发版窗口内下到旧包。
-        val url = rawUrl.let { base ->
-            val separator = if (base.contains('?')) "&" else "?"
-            "$base${separator}t=${System.currentTimeMillis()}"
+        val safeUrl = parseSafeHttpsUrl(rawUrl)
+            ?: throw UnsafeHttpsUrlException("APK 地址必须使用不含凭据的 HTTPS：$rawUrl")
+        if (info.sizeBytes > MAX_APK_BYTES) {
+            throw NonRetryableNetworkException("APK 超过 ${MAX_APK_BYTES} 字节上限")
         }
+        // CDN 会按完整 URL 缓存，APK 下载与清单一样带时间戳穿透，避免发版窗口内下到旧包。
+        val url = withCacheBust(safeUrl.toString(), System.currentTimeMillis())
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "AI-Rankboard-Updater/${BuildConfig.VERSION_NAME}")
@@ -334,25 +336,42 @@ object AppUpdater {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.MINUTES)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
-        client.newCall(request).execute().use { response ->
+        client.executeHttpsFollowingRedirects(request).use { response ->
             if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code} for $url")
+                throw HttpStatusException(response.code, url)
             }
-            val body = response.body ?: throw IllegalStateException("空响应：$url")
-            val totalBytes = body.contentLength().takeIf { it > 0 } ?: fallbackSize
+            val body = response.body ?: throw NonRetryableNetworkException("空响应：$url")
+            val headerLength = response.header("Content-Length")?.toLongOrNull()
+            val bodyLength = body.contentLength()
+            if (headerLength != null && headerLength > MAX_APK_BYTES) {
+                throw ResponseTooLargeException(MAX_APK_BYTES)
+            }
+            if (bodyLength > MAX_APK_BYTES) {
+                throw ResponseTooLargeException(MAX_APK_BYTES)
+            }
+            val totalBytes = bodyLength.takeIf { it > 0 }
+                ?: info.sizeBytes.takeIf { it > 0 }
+                ?: 0L
+            ensureCacheSpace(context, totalBytes)
             var bytesRead = 0L
             var lastProgressBytes = 0L
             var lastProgressAt = System.currentTimeMillis()
-            target.delete()
 
-            BufferedInputStream(body.byteStream()).use { input ->
-                target.outputStream().use { output ->
+            body.byteStream().use { input ->
+                FileOutputStream(target, false).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
                         if (read > 0) {
+                            if (bytesRead + read > MAX_APK_BYTES) {
+                                throw ResponseTooLargeException(MAX_APK_BYTES)
+                            }
                             output.write(buffer, 0, read)
                             bytesRead += read
                         }
@@ -372,8 +391,11 @@ object AppUpdater {
                 }
             }
 
-            if (totalBytes > 0 && bytesRead != totalBytes) {
-                throw IllegalStateException("APK 下载不完整")
+            if (bodyLength > 0 && bytesRead != bodyLength) {
+                throw RetryableProbeException("APK 下载不完整")
+            }
+            if (info.sizeBytes > 0 && bytesRead != info.sizeBytes) {
+                throw NonRetryableNetworkException("APK 大小与更新清单不一致")
             }
         }
     }
@@ -384,47 +406,123 @@ object AppUpdater {
         onProgress: suspend (DownloadProgress) -> Unit,
     ) {
         val urls = buildList {
-            add(info.apkUrl)
-            addAll(info.mirrorUrls.filter { it.startsWith("https://", true) && it != info.apkUrl })
+            if (isSafeHttpsUrl(info.apkUrl)) add(info.apkUrl)
+            addAll(info.mirrorUrls.filter { isSafeHttpsUrl(it) && it != info.apkUrl })
         }.distinct()
-
-        var lastError: Exception? = null
-        for ((index, url) in urls.withIndex()) {
-            try {
-                downloadApk(context, url, info.sizeBytes, onProgress)
-                if (!sha256(apkFile(context)).equals(info.sha256, ignoreCase = true)) {
-                    throw IllegalStateException("APK SHA-256 校验失败")
-                }
-                verifyArchive(context, apkFile(context), info.versionCode)
-                return
-            } catch (exc: CancellationException) {
-                throw exc
-            } catch (exc: Exception) {
-                lastError = exc
-                onProgress(DownloadProgress(0L, info.sizeBytes, 0L))
-                if (index == urls.lastIndex) throw exc
-            }
+        if (urls.isEmpty()) {
+            throw NonRetryableNetworkException("更新清单没有可用的 HTTPS APK 地址")
         }
-        throw lastError ?: IllegalStateException("APK 下载失败")
+
+        val target = apkFile(context)
+        val directory = target.parentFile
+            ?: throw NonRetryableNetworkException("无法创建 APK 缓存目录")
+        directory.mkdirs()
+        val temporary = File.createTempFile("update-", ".apk.part", directory)
+        var lastError: Exception? = null
+        try {
+            for ((index, url) in urls.withIndex()) {
+                try {
+                    downloadApk(context, temporary, info, url, onProgress)
+                    if (!sha256(temporary).equals(info.sha256, ignoreCase = true)) {
+                        throw NonRetryableNetworkException("APK SHA-256 校验失败")
+                    }
+                    verifyArchive(context, temporary, info.versionCode)
+                    replaceVerifiedApk(temporary, target)
+                    return
+                } catch (exc: CancellationException) {
+                    throw exc
+                } catch (exc: Exception) {
+                    lastError = exc
+                    onProgress(DownloadProgress(0L, info.sizeBytes, 0L))
+                    if (index == urls.lastIndex) throw exc
+                }
+            }
+            throw lastError ?: IllegalStateException("APK 下载失败")
+        } finally {
+            if (temporary.exists()) temporary.delete()
+        }
     }
 
     private fun remoteFileSize(url: String): Long {
+        val safeUrl = parseSafeHttpsUrl(url)
+            ?: throw UnsafeHttpsUrlException("APK 地址必须使用不含凭据的 HTTPS：$url")
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
         val request = Request.Builder()
-            .url(url)
+            .url(safeUrl)
             .head()
             .header("User-Agent", "AI-Rankboard-Updater/${BuildConfig.VERSION_NAME}")
             .build()
-        client.newCall(request).execute().use { response ->
-            return if (response.isSuccessful) {
-                response.header("Content-Length")?.toLongOrNull() ?: 0L
-            } else {
-                0L
+        client.executeHttpsFollowingRedirects(request).use { response ->
+            if (!response.isSuccessful) {
+                if (isRetryableHttpStatus(response.code)) {
+                    throw HttpStatusException(response.code, safeUrl.toString())
+                }
+                return 0L
             }
+            val length = response.header("Content-Length")?.toLongOrNull() ?: 0L
+            if (length > MAX_APK_BYTES) throw ResponseTooLargeException(MAX_APK_BYTES)
+            return length.takeIf { it > 0 } ?: 0L
         }
+    }
+
+    private fun updateInfoValidationError(info: AppUpdateInfo): String? {
+        if (info.versionCode <= 0) return "更新清单 versionCode 无效"
+        if (info.versionName.isBlank()) return "更新清单缺少 versionName"
+        if (info.sizeBytes > MAX_APK_BYTES) {
+            return "APK 超过 ${MAX_APK_BYTES} 字节上限"
+        }
+        if (!isSafeHttpsUrl(info.apkUrl)) {
+            return "更新清单缺少有效的 HTTPS APK 地址"
+        }
+        if (!isSha256(info.sha256)) {
+            return "更新清单缺少有效的 APK SHA-256"
+        }
+        return null
+    }
+
+    private fun validateUpdateInfo(info: AppUpdateInfo) {
+        updateInfoValidationError(info)?.let { error ->
+            throw NonRetryableNetworkException(error)
+        }
+    }
+
+    private fun updateErrorResult(failure: Exception, fallback: String): AppUpdateResult =
+        AppUpdateResult(
+            status = AppUpdateStatus.ERROR,
+            message = failure.message?.takeIf { it.isNotBlank() } ?: fallback,
+            retryable = isRetryableNetworkFailure(failure),
+        )
+
+    private fun ensureCacheSpace(context: Context, expectedBytes: Long) {
+        val reserve = expectedBytes.takeIf { it > 0 } ?: (4L * 1024L * 1024L)
+        val required = reserve + 2L * 1024L * 1024L
+        val available = context.cacheDir.usableSpace
+        if (available in 1 until required) {
+            throw NonRetryableNetworkException("缓存空间不足，无法安全下载更新包")
+        }
+    }
+
+    private fun replaceVerifiedApk(source: File, target: File) {
+        runCatching {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        }.recoverCatching {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }.getOrThrow()
     }
 
     fun formatSize(bytes: Long): String {

@@ -20,7 +20,7 @@ Android 公开版本只使用稳定 SemVer `MAJOR.MINOR.PATCH`，不带 `v`、�
 
 ```kotlin
 val appVersionMajor = 0
-val appVersionMinor = 22
+val appVersionMinor = 23
 val appVersionPatch = 0
 ```
 
@@ -37,7 +37,9 @@ versionName = MAJOR.MINOR.PATCH
 versionCode = MAJOR * 1,000,000 + MINOR * 1,000 + PATCH
 ```
 
-当前 `0.22.0` 对应 `22000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
+当前 `0.23.0` 对应 `23000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
+
+iOS 的 `ios/project.yml` 是构建时版本镜像：`MARKETING_VERSION` 必须与 Android SemVer 相同，`CURRENT_PROJECT_VERSION` 必须与 Android `versionCode` 相同。当前即 `0.23.0 / 23000`；`scripts/prepare_release.py` 会同时校验 Android、iOS 和 `CHANGELOG.md`，任一处漂移都会阻止发布。
 
 ## 1. 准备源代码和签名包
 
@@ -74,11 +76,12 @@ https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk
 流程会：
 
 1. 从源码读取 `MAJOR.MINOR.PATCH` 并计算 `versionCode`。
-2. 对照 GitHub 当前最新正式版验证版本严格递增，并运行发布脚本单测、Android 单测和 lint。
-3. 从旧签名暂存仓下载清单及 APK，比对源码版本、文件大小和 SHA-256，再把清单中的下载地址改写到产品仓 Release。
-4. 用 Android SDK 校验 APK 包名、版本、原发布证书及 zipalign。
-5. 创建指向本次源码提交的 `v<版本>` 标签和草稿 Release。
-6. 上传 `app-release.apk`、`SHA256SUMS`、`app-update.json`，全部成功后公开 Release。
+2. 对照 GitHub 当前最新正式版验证版本严格递增，运行发布脚本单测（含 Android、iOS、CHANGELOG 一致性检查）、Android 单测和 lint。
+3. 从旧签名暂存仓下载清单及 APK，限制响应大小，比对源码版本、文件大小和 SHA-256，再把清单中的下载地址改写到产品仓 Release。
+4. 用 Android SDK 校验 APK 包名、版本、原发布证书、zipalign、非 debuggable/testOnly，以及 min SDK 26 / target SDK 35。
+5. 构建 job 以只读权限上传已验证资产；独立发布 job 才获取 `contents: write` 和 `GH_TOKEN`。
+6. 创建指向本次源码提交的 `v<版本>` 标签和草稿 Release。
+7. 上传 `app-release.apk`、`SHA256SUMS`、`app-update.json`，全部成功后公开 Release。
 
 已经公开的同版本 Release 不会被覆盖；草稿可在修复失败原因后重跑。已存在但指向其他提交的标签会阻止发布，避免安装包和源代码错配。发布期间应避免并行修改更新通道中的 APK 和清单。
 

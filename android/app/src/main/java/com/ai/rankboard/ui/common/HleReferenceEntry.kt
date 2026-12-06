@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -19,7 +20,7 @@ fun hasHleReference(reference: BenchmarkReferenceDto?): Boolean = reference?.id 
 fun HleReferenceEntry(board: BoardDto?, reference: BenchmarkReferenceDto?) {
     if (!hasHleReference(reference) || board?.dimension != "reasoning") return
     if (reference == null) return
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     TextButton(onClick = { open = true }) { Text("HLE 测评说明与公开示例 ⓘ", style = MaterialTheme.typography.labelSmall) }
     if (open) ModalBottomSheet(onDismissRequest = { open = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {

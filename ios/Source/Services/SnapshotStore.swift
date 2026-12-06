@@ -1,6 +1,23 @@
 import Foundation
 import CryptoKit
 
+private let maxSnapshotManifestBytes = 64 * 1024
+private let maxSnapshotDataBytes = 32 * 1024 * 1024
+private let maxSnapshotResponseBytes = 40 * 1024 * 1024
+
+enum RefreshPolicy {
+    static func shouldCheck(
+        lastAttempt: Date?,
+        now: Date = Date(),
+        minimumSeconds: TimeInterval
+    ) -> Bool {
+        guard let lastAttempt else { return true }
+        // A clock rollback must not suppress checks until wall time catches up.
+        if now < lastAttempt { return true }
+        return now.timeIntervalSince(lastAttempt) >= max(0, minimumSeconds)
+    }
+}
+
 struct iOSSnapshotManifest: Decodable {
     var schemaVersion: Int?
     var revision: Int64?
@@ -69,6 +86,32 @@ struct iOSManifestCandidate {
     let sourceURL: URL
 }
 
+private enum SnapshotError: LocalizedError {
+    case invalidHashURL
+    case invalidHash
+    case invalidSnapshot
+    case olderSnapshot
+    case httpFailure
+    case responseTooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidHashURL:
+            return "快照地址无法生成校验地址"
+        case .invalidHash:
+            return "快照校验文件无效"
+        case .invalidSnapshot:
+            return "快照内容格式不支持"
+        case .olderSnapshot:
+            return "远端版本较旧，已保留本地快照"
+        case .httpFailure:
+            return "远端服务器返回错误"
+        case .responseTooLarge:
+            return "远端响应超过大小限制"
+        }
+    }
+}
+
 @MainActor
 final class SnapshotStore: ObservableObject {
     static let defaultRemoteURL = "https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.json"
@@ -99,19 +142,21 @@ final class SnapshotStore: ObservableObject {
             let legacy = UserDefaults.standard.string(forKey: legacyRemoteTokenKey) ?? ""
             if !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let token = legacy.trimmingCharacters(in: .whitespacesAndNewlines)
-                KeychainTokenStore.save(token)
-                UserDefaults.standard.removeObject(forKey: legacyRemoteTokenKey)
+                if KeychainTokenStore.save(token) {
+                    UserDefaults.standard.removeObject(forKey: legacyRemoteTokenKey)
+                }
                 return token
             }
             return KeychainTokenStore.read()
         }
         set {
             let token = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            UserDefaults.standard.removeObject(forKey: legacyRemoteTokenKey)
             if token.isEmpty {
-                KeychainTokenStore.delete()
-            } else {
-                KeychainTokenStore.save(token)
+                if KeychainTokenStore.delete() {
+                    UserDefaults.standard.removeObject(forKey: legacyRemoteTokenKey)
+                }
+            } else if KeychainTokenStore.save(token) {
+                UserDefaults.standard.removeObject(forKey: legacyRemoteTokenKey)
             }
         }
     }
@@ -121,11 +166,11 @@ final class SnapshotStore: ObservableObject {
         now: Date = Date(),
         minimumSeconds: TimeInterval = resumeRefreshMinimumSeconds
     ) -> Bool {
-        guard let lastAttempt else { return true }
-        // A clock rollback must not suppress foreground checks until wall time
-        // catches up with the stored timestamp.
-        if now < lastAttempt { return true }
-        return now.timeIntervalSince(lastAttempt) >= max(0, minimumSeconds)
+        RefreshPolicy.shouldCheck(
+            lastAttempt: lastAttempt,
+            now: now,
+            minimumSeconds: minimumSeconds
+        )
     }
 
     static func manifestURL(for dataURL: URL) -> URL? {
@@ -145,12 +190,9 @@ final class SnapshotStore: ObservableObject {
         let sidecar = base + "leaderboards.manifest.json"
         components.path = sidecar
         let jsonURL = components.url
-        components.path = sidecar + ".sha256"
-        let namedManifest = components.url
         components.path = base + String(filename) + ".manifest.json"
         let customJSON = components.url
-        components.path = base + String(filename) + ".manifest.json.sha256"
-        return [jsonURL, customJSON, namedManifest, components.url].compactMap { $0 }
+        return [jsonURL, customJSON].compactMap { $0 }
     }
 
     nonisolated static func hashURL(for dataURL: URL) -> URL? {
@@ -223,7 +265,9 @@ final class SnapshotStore: ObservableObject {
         allowOlder: Bool = false
     ) -> Bool {
         if allowOlder { return false }
-        if let revision, let currentRevision { return revision < currentRevision }
+        if let revision, let currentRevision, revision < currentRevision {
+            return true
+        }
         guard let generated = generatedAt.flatMap(parseISO8601Date),
               let current = currentGeneratedAt.flatMap(parseISO8601Date) else {
             return false
@@ -304,20 +348,8 @@ final class SnapshotStore: ObservableObject {
     }
 
     private func loadDownloadedSnapshot() -> Bool {
-        let url = downloadedJSONURL
-        guard let data = try? Data(contentsOf: url) else {
-            return false
-        }
-        // A downloaded snapshot without its checksum sidecar is unverified and
-        // must not replace the bundled snapshot on the next launch.
-        guard let hashText = try? String(contentsOf: downloadedHashURL, encoding: .ascii),
-              let expectedHash = Self.legacyHash(from: hashText),
-              verify(data, expectedHash: expectedHash) else {
-            try? fileManager.removeItem(at: url)
-            try? fileManager.removeItem(at: downloadedHashURL)
-            return false
-        }
-        return decodeAndApply(data, downloaded: true)
+        guard let cached = loadCachedSnapshot() else { return false }
+        return decodeAndApply(cached.data, downloaded: true)
     }
 
     @discardableResult
@@ -370,8 +402,8 @@ final class SnapshotStore: ObservableObject {
                     expectedRevision: manifest.revision
                 )
             case let .legacy(dataURL, _, expectedHash):
-                if let existing = try? Data(contentsOf: downloadedJSONURL),
-                   verify(existing, expectedHash: expectedHash) {
+                if let existing = loadCachedSnapshot(),
+                   verify(existing.data, expectedHash: expectedHash) {
                     message = "榜单数据已是最新"
                     UserDefaults.standard.set(Date(), forKey: lastRefreshKey)
                     return
@@ -445,10 +477,9 @@ final class SnapshotStore: ObservableObject {
                 return .upToDate(selected.manifestURL)
             }
             let expectedHash = selected.manifest.normalizedDataSHA256!
-            if let existing = try? Data(contentsOf: downloadedJSONURL),
-               verify(existing, expectedHash: expectedHash),
-               let decoded = try? decoder.decode(Snapshot.self, from: existing),
-               decoded.revision == selected.manifest.revision {
+            if let existing = loadCachedSnapshot(),
+               existing.expectedHash == expectedHash,
+               verify(existing.data, expectedHash: expectedHash) {
                 return .upToDate(selected.manifestURL)
             }
             return .download(
@@ -545,13 +576,7 @@ final class SnapshotStore: ObservableObject {
               ) else {
             throw SnapshotError.olderSnapshot
         }
-        try fileManager.createDirectory(at: documentsDirectory, withIntermediateDirectories: true)
-        try data.write(to: downloadedJSONURL, options: .atomic)
-        try (expectedHash + "  leaderboards.json\n").write(
-            to: downloadedHashURL,
-            atomically: true,
-            encoding: .ascii
-        )
+        try publishCachedSnapshot(data, expectedHash: expectedHash)
         snapshot = decoded
     }
 
@@ -567,11 +592,15 @@ final class SnapshotStore: ObservableObject {
     }
 
     private func fetchData(_ url: URL, source: URL) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request(for: url, source: source))
-        guard let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
-            throw SnapshotError.httpFailure
+        let data = try await Self.boundedData(
+            for: request(for: url, source: source),
+            maxBytes: maxSnapshotResponseBytes
+        )
+        let decoded = Self.decodeGithubContentsData(data, url: url)
+        guard decoded.count <= maxSnapshotDataBytes else {
+            throw SnapshotError.responseTooLarge
         }
-        return Self.decodeGithubContentsData(data, url: url)
+        return decoded
     }
 
     nonisolated private static func fetchData(_ url: URL, token: String = "") async -> Data? {
@@ -583,12 +612,40 @@ final class SnapshotStore: ObservableObject {
         if !token.isEmpty, githubHosts.contains(host) {
             request.setValue("token \(token)", forHTTPHeaderField: "Authorization")
         }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let response = response as? HTTPURLResponse,
-              200..<300 ~= response.statusCode else {
-            return nil
+        guard let data = try? await boundedData(
+            for: request,
+            maxBytes: maxSnapshotManifestBytes
+        ) else { return nil }
+        let decoded = decodeGithubContentsData(data, url: url)
+        return decoded.count <= maxSnapshotManifestBytes ? decoded : nil
+    }
+
+    nonisolated private static func boundedData(
+        for request: URLRequest,
+        maxBytes: Int
+    ) async throws -> Data {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let response = response as? HTTPURLResponse else {
+            throw SnapshotError.httpFailure
         }
-        return decodeGithubContentsData(data, url: url)
+        guard 200..<300 ~= response.statusCode else {
+            throw SnapshotError.httpFailure
+        }
+        if response.expectedContentLength > Int64(maxBytes) {
+            throw SnapshotError.responseTooLarge
+        }
+
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxBytes {
+                throw SnapshotError.responseTooLarge
+            }
+        }
+        return data
     }
 
     /// GitHub Contents API returns a JSON envelope unless raw media type is
@@ -628,42 +685,131 @@ final class SnapshotStore: ObservableObject {
         fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    private var downloadedJSONURL: URL {
-        documentsDirectory.appendingPathComponent("leaderboards.json")
+    private var snapshotCacheDirectoryURL: URL {
+        documentsDirectory.appendingPathComponent("snapshot-cache", isDirectory: true)
     }
 
-    private var downloadedHashURL: URL {
-        documentsDirectory.appendingPathComponent("leaderboards.json.sha256")
+    private var activeCachePointerURL: URL {
+        snapshotCacheDirectoryURL.appendingPathComponent("current", isDirectory: false)
+    }
+
+    private struct CachedSnapshot {
+        let data: Data
+        let expectedHash: String
+    }
+
+    private func loadCachedSnapshot() -> CachedSnapshot? {
+        if let directory = activeCacheDirectory(),
+           let cached = loadCachedSnapshot(at: directory) {
+            return cached
+        }
+        // Read caches written by earlier app versions after the versioned cache
+        // is unavailable or invalid. No files are removed during this fallback.
+        return loadCachedSnapshot(at: documentsDirectory)
+    }
+
+    private func loadCachedSnapshot(at directory: URL) -> CachedSnapshot? {
+        let dataURL = directory.appendingPathComponent("leaderboards.json")
+        let hashURL = directory.appendingPathComponent("leaderboards.json.sha256")
+        if let attributes = try? fileManager.attributesOfItem(atPath: dataURL.path),
+           let size = attributes[.size] as? NSNumber,
+           size.intValue > maxSnapshotDataBytes {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: dataURL),
+              let hashText = try? String(contentsOf: hashURL, encoding: .ascii),
+              let expectedHash = Self.legacyHash(from: hashText),
+              verify(data, expectedHash: expectedHash) else {
+            return nil
+        }
+        return CachedSnapshot(data: data, expectedHash: expectedHash)
+    }
+
+    private func activeCacheDirectory() -> URL? {
+        guard let rawName = try? String(contentsOf: activeCachePointerURL, encoding: .utf8) else {
+            return nil
+        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              name.hasPrefix("snapshot-"),
+              !name.contains("/"),
+              !name.contains("\\"),
+              name != ".",
+              name != ".." else {
+            return nil
+        }
+        let directory = snapshotCacheDirectoryURL.appendingPathComponent(name, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return nil
+        }
+        return directory
+    }
+
+    private func publishCachedSnapshot(_ data: Data, expectedHash: String) throws {
+        try fileManager.createDirectory(at: snapshotCacheDirectoryURL, withIntermediateDirectories: true)
+
+        let versionName = "snapshot-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.lowercased())"
+        let temporaryDirectory = snapshotCacheDirectoryURL.appendingPathComponent(
+            ".tmp-\(UUID().uuidString.lowercased())",
+            isDirectory: true
+        )
+        let publishedDirectory = snapshotCacheDirectoryURL.appendingPathComponent(
+            versionName,
+            isDirectory: true
+        )
+
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: false)
+        do {
+            try data.write(
+                to: temporaryDirectory.appendingPathComponent("leaderboards.json"),
+                options: .atomic
+            )
+            try (expectedHash + "  leaderboards.json\n").write(
+                to: temporaryDirectory.appendingPathComponent("leaderboards.json.sha256"),
+                atomically: true,
+                encoding: .ascii
+            )
+            try fileManager.moveItem(at: temporaryDirectory, to: publishedDirectory)
+            try (versionName + "\n").write(
+                to: activeCachePointerURL,
+                atomically: true,
+                encoding: .utf8
+            )
+        } catch {
+            try? fileManager.removeItem(at: temporaryDirectory)
+            try? fileManager.removeItem(at: publishedDirectory)
+            throw error
+        }
+
+        cleanupInactiveCaches(keeping: publishedDirectory)
+    }
+
+    private func cleanupInactiveCaches(keeping activeDirectory: URL) {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: snapshotCacheDirectoryURL,
+            includingPropertiesForKeys: nil
+        ) else {
+            return
+        }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard entry.standardizedFileURL != activeDirectory.standardizedFileURL,
+                  (name.hasPrefix("snapshot-") || name.hasPrefix(".tmp-")) else {
+                continue
+            }
+            try? fileManager.removeItem(at: entry)
+        }
     }
 
     private func refreshIfStale() async {
         let last = UserDefaults.standard.object(forKey: lastRefreshKey) as? Date
-        if let last, Date().timeIntervalSince(last) < 60 * 60 {
-            return
-        }
+        guard RefreshPolicy.shouldCheck(
+            lastAttempt: last,
+            now: Date(),
+            minimumSeconds: 60 * 60
+        ) else { return }
         await refresh()
-    }
-
-    private enum SnapshotError: LocalizedError {
-        case invalidHashURL
-        case invalidHash
-        case invalidSnapshot
-        case olderSnapshot
-        case httpFailure
-
-        var errorDescription: String? {
-            switch self {
-            case .invalidHashURL:
-                return "快照地址无法生成校验地址"
-            case .invalidHash:
-                return "快照校验文件无效"
-            case .invalidSnapshot:
-                return "快照内容格式不支持"
-            case .olderSnapshot:
-                return "远端版本较旧，已保留本地快照"
-            case .httpFailure:
-                return "远端服务器返回错误"
-            }
-        }
     }
 }

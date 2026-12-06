@@ -377,7 +377,7 @@ fun RankboardBottomBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .background(
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer
                             else Color.Transparent,

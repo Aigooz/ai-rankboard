@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from app import db
-from app.main import search_models
+from app.main import leaderboard_entries, search_models
 
 
 class ApiModelSearchTests(unittest.TestCase):
@@ -73,6 +73,52 @@ class ApiModelSearchTests(unittest.TestCase):
         self.assertEqual(first["models"][0]["slug"], "alpha")
         self.assertEqual(second["models"][0]["slug"], "zeta")
         self.assertEqual(first["total"], 2)
+
+    def test_leaderboard_pagination_uses_model_slug_as_tie_breaker(self):
+        now = db.now_iso()
+        try:
+            with db.get_conn() as conn:
+                conn.executemany(
+                    """INSERT INTO models
+                       (slug, display_name, vendor, first_seen_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    [
+                        ("tie-a", "Tie A", "Vendor", now, now),
+                        ("tie-b", "Tie B", "Vendor", now, now),
+                    ],
+                )
+                conn.executemany(
+                    """INSERT INTO scores
+                       (board_slug, model_slug, rank, score, currency, fetched_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    [
+                        ("arena", "tie-a", 5, 80.0, "CNY", now),
+                        ("arena", "tie-b", 5, 80.0, "CNY", now),
+                    ],
+                )
+            third = leaderboard_entries(
+                "arena",
+                sort="rank",
+                limit=1,
+                offset=2,
+            )
+            fourth = leaderboard_entries(
+                "arena",
+                sort="rank",
+                limit=1,
+                offset=3,
+            )
+        finally:
+            with db.get_conn() as conn:
+                conn.execute(
+                    "DELETE FROM scores WHERE model_slug IN ('tie-a','tie-b')"
+                )
+                conn.execute(
+                    "DELETE FROM models WHERE slug IN ('tie-a','tie-b')"
+                )
+
+        self.assertEqual(third["entries"][0]["slug"], "tie-a")
+        self.assertEqual(fourth["entries"][0]["slug"], "tie-b")
 
 
 if __name__ == "__main__":

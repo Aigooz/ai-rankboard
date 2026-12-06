@@ -109,4 +109,31 @@ class AppUpdateMonitorTest {
         monitor.checkNow(true, "old-source")
         assertNull(monitor.state.value.result)
     }
+
+    @Test
+    fun dismissedVersionPersistsAcrossMonitorInstances() = runBlocking {
+        var savedVersionCode: Int? = null
+        val store = object : AppUpdateDismissedVersionStore {
+            override fun read(): Int? = savedVersionCode
+            override fun write(versionCode: Int) {
+                savedVersionCode = versionCode
+            }
+        }
+        val first = AppUpdateMonitor(
+            check = { available },
+            currentVersionCode = 66,
+            dismissedVersionStore = store,
+        )
+        first.checkNow(true, "official")
+        first.dismiss(info)
+
+        val second = AppUpdateMonitor(
+            check = { available },
+            currentVersionCode = 66,
+            dismissedVersionStore = store,
+        )
+        second.checkNow(true, "official")
+        assertNull(second.pendingUpdate.value)
+        assertEquals(67, savedVersionCode)
+    }
 }

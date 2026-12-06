@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -97,6 +99,20 @@ internal fun CompareRadarChart(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(290.dp)
+                    .semantics {
+                        contentDescription = buildString {
+                            append("多模型能力雷达图，")
+                            append(models.mapIndexed { index, response ->
+                                val values = series.getOrNull(index).orEmpty()
+                                    .mapIndexed { axisIndex, ratio ->
+                                        "${dimensionLabel(dimensions[axisIndex])} ${
+                                            ratio?.times(100)?.toInt()?.let { "$it%" } ?: "缺失"
+                                        }"
+                                    }
+                                "${parseModelStrength(response.model.displayName).first}：${values.joinToString("，")}"
+                            }.joinToString("；"))
+                        }
+                    }
                     .padding(top = 2.dp),
             ) {
                 val center = Offset(size.width / 2f, size.height / 2f)

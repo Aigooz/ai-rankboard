@@ -40,6 +40,107 @@ function ui(snapshot) {
   vm.runInContext('state.snapshot = normalizeSnapshot(fixture); state.loading = false;', context);
   return expression => vm.runInContext(expression, context);
 }
+function interactionContext(snapshot) {
+  const nodes = Object.create(null);
+  const document = {
+    activeElement: null,
+    body: null,
+    getElementById(id) {
+      if (!nodes[id]) nodes[id] = makeElement(id);
+      return nodes[id];
+    },
+    querySelector(selector) {
+      if (selector === ".sidebar-scrim") return document.getElementById("sidebar-scrim");
+      if (selector === "[data-nav-open]") return document.getElementById("nav-trigger");
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "[data-nav-open]") return [document.getElementById("nav-trigger")];
+      if (selector === "[data-search-open]") return [document.getElementById("search-trigger")];
+      if (selector === ".app-shell, .mobile-nav, .compare-tray") return [document.getElementById("modal-background")];
+      return [];
+    },
+  };
+  function makeElement(id) {
+    const attributes = new Map();
+    const classes = new Set();
+    return {
+      id,
+      textContent: "",
+      innerHTML: "",
+      value: "",
+      hidden: true,
+      inert: false,
+      isConnected: true,
+      offsetParent: {},
+      style: {},
+      dataset: {},
+      focusCount: 0,
+      classList: {
+        add(...names) { names.forEach((name) => classes.add(name)); },
+        remove(...names) { names.forEach((name) => classes.delete(name)); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) {
+          const enabled = force == null ? !classes.has(name) : !!force;
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+          return enabled;
+        },
+      },
+      focus() {
+        this.focusCount += 1;
+        document.activeElement = this;
+      },
+      setAttribute(name, value) { attributes.set(name, String(value)); },
+      removeAttribute(name) { attributes.delete(name); },
+      getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      replaceChildren() { this.innerHTML = ""; },
+    };
+  }
+  document.body = makeElement("body");
+  const location = { hash: "#/", href: "https://rankboard.test/" };
+  const history = {
+    state: null,
+    replaceState(_state, _title, url) { location.hash = url; },
+  };
+  const context = vm.createContext({
+    ...core,
+    ...presentation,
+    createTranslator: () => async () => [],
+    URL,
+    console,
+    Intl,
+    Date,
+    AbortController,
+    document,
+    window: {
+      innerWidth: 390,
+      matchMedia: () => ({ matches: true }),
+      scrollTo() {},
+      addEventListener() {},
+      setInterval() { return 0; },
+    },
+    location,
+    history,
+    requestAnimationFrame: (callback) => { callback(); return 1; },
+    Set,
+    Map,
+  });
+  vm.runInContext(source, context);
+  if (snapshot) {
+    context.fixture = snapshot;
+    vm.runInContext('state.snapshot = normalizeSnapshot(fixture); state.loading = false;', context);
+  }
+  return {
+    context,
+    nodes,
+    run: (expression) => vm.runInContext(expression, context),
+  };
+}
 const old = { schemaVersion:3, generatedAt:'2026-10-19T00:00:00Z', boards:[{slug:'overall', name:'综合',dimension:'overall',score_type:'aa_index',url:'https://example.com',last_success_at:'2026-10-18T00:00:00Z'},{slug:'arena-code',name:'Arena',dimension:'coding',score_type:'arena_elo'}], entriesByBoard:{overall:[{slug:'a',display_name:'A',vendor:'OpenAI',score:55,rank:1,price_in:1,price_out:2}], 'arena-code':[{slug:'a',display_name:'A',score:1400,rank:1}]},models:{} };
 test('old schema3 renders leaderboard comparison selection and missing history without exceptions', () => {
   const run=ui(old);
@@ -582,4 +683,181 @@ test('existing valid cache is retained when only legacy checksum probing fails',
   context.saved = await vm.runInContext('loadSnapshot(cached)', context);
   assert.equal(context.saved.snapshot.revision, '8');
   assert.equal(context.saved.fromCache, true);
+});
+
+test('untrusted rank, position, metric unit and stale threshold never become raw HTML', () => {
+  const data = structuredClone(old);
+  const payload = '<img src=x onerror="window.snapshotXss=1">';
+  data.boards[0].metric = { name:'Unsafe metric', description:'测试说明', unit:payload };
+  data.boards[0].health = {
+    lastSuccessAt:'2026-10-18T00:00:00Z',
+    stale:true,
+    staleAfterHours:payload,
+  };
+  data.entriesByBoard.overall[0].rank = payload;
+  data.entriesByBoard.overall[0].score_ci = 1.5;
+  data.boards.push({
+    slug:'openrouter-weekly-usage',
+    name:'Unsafe usage',
+    dimension:'usage',
+    source_id:'openrouter',
+    metric:{ name:'Unsafe usage metric', unit:payload },
+    health:{ lastSuccessAt:'2026-10-18T00:00:00Z', stale:true, staleAfterHours:payload },
+  });
+  data.entriesByBoard['openrouter-weekly-usage'] = [
+    { slug:'a', display_name:'A', vendor:'OpenAI', score:10, rank:payload },
+  ];
+  data.usageRanking = {
+    week_label:'Unsafe week',
+    entries:[{ name:'A', position:payload, share:payload, tokens:payload, wow:'+1%' }],
+  };
+
+  const run = ui(data);
+  assert.equal(run('state.snapshot.entriesByBoard.overall[0].rank'), null);
+  assert.equal(run('state.snapshot.entriesByBoard.overall[0].scoreCi'), 1.5);
+  assert.equal(run('state.snapshot.usageRanking.entries[0].position'), null);
+  const pages = [
+    run('leaderboardTemplate()'),
+    run('usageBoardTemplate()'),
+    run('trendsTemplate()'),
+    run('boardInfo("overall")'),
+  ];
+  for (const html of pages) assert.doesNotMatch(html, /<img\b|<script\b/i);
+  assert.match(pages[0], /&lt;img src=x onerror=/);
+  assert.match(pages[0], /class="rank-badge"[^>]*>1</);
+  assert.match(pages[0], /1\.5/);
+  assert.match(pages[2], /class="usage-position">1</);
+  assert.match(pages[3], /超过 48 小时/);
+});
+
+test('malformed hashes are safe and an unknown model closes stale drawer content', () => {
+  const { context, nodes, run } = interactionContext(structuredClone(old));
+  const trigger = context.document.getElementById('focus-trigger');
+  context.focusTriggerNode = trigger;
+
+  run('location.hash = "#/model/%E0%A4%A"; parseHash()');
+  assert.equal(run('parseHash().view'), 'leaderboard');
+  assert.equal(run('parseHash().slug'), undefined);
+  assert.equal(run('state.snapshot = null; findModel("a")'), false);
+  run('state.snapshot = normalizeSnapshot(fixture);');
+
+  run('openModal("a", focusTriggerNode)');
+  assert.equal(nodes['model-modal'].hidden, false);
+  run('location.hash = "#/model/not-a-model"; syncModalForRoute(parseHash())');
+  assert.equal(nodes['model-modal'].hidden, true);
+  assert.equal(nodes['modal-content'].innerHTML, '');
+  assert.equal(nodes['modal-background'].inert, false);
+});
+
+test('search restores its actual opener and closed mobile navigation is inert', () => {
+  const { context, nodes, run } = interactionContext(structuredClone(old));
+  const navTrigger = context.document.getElementById('nav-trigger');
+  const searchTrigger = context.document.getElementById('search-trigger');
+  context.navTriggerNode = navTrigger;
+  context.searchTriggerNode = searchTrigger;
+
+  run('closeAppNav(false)');
+  assert.equal(nodes['app-sidebar'].inert, true);
+  assert.equal(nodes['app-sidebar'].getAttribute('aria-hidden'), 'true');
+  run('openAppNav({ currentTarget: navTriggerNode })');
+  assert.equal(nodes['app-sidebar'].inert, false);
+  assert.equal(nodes['app-sidebar'].getAttribute('aria-hidden'), null);
+  run('closeAppNav(true)');
+  assert.equal(nodes['app-sidebar'].inert, true);
+  assert.equal(navTrigger.focusCount, 1);
+
+  run('openGlobalSearch({ currentTarget: searchTriggerNode })');
+  assert.equal(nodes['search-overlay'].hidden, false);
+  run('closeGlobalSearch()');
+  assert.equal(nodes['search-overlay'].hidden, true);
+  assert.equal(searchTrigger.focusCount, 1);
+
+  const sidebarSearchTrigger = context.document.getElementById('sidebar-search-trigger');
+  sidebarSearchTrigger.matches = (selector) => selector === '[data-search-open]';
+  sidebarSearchTrigger.closest = (selector) => selector === '#app-sidebar' ? nodes['app-sidebar'] : null;
+  context.sidebarSearchTriggerNode = sidebarSearchTrigger;
+  run('openAppNav({ currentTarget: navTriggerNode }); openGlobalSearch({ currentTarget: sidebarSearchTriggerNode })');
+  run('closeGlobalSearch()');
+  assert.equal(nodes['app-sidebar'].inert, false);
+  assert.equal(nodes['app-sidebar'].classList.contains('is-open'), true);
+  assert.equal(sidebarSearchTrigger.focusCount, 1);
+});
+
+test('modal background is inert, Escape restores focus, and modal layer stays above mobile chrome', () => {
+  const { context, nodes, run } = interactionContext(structuredClone(old));
+  const trigger = context.document.getElementById('modal-trigger');
+  context.modalTriggerNode = trigger;
+
+  run('location.hash = "#/model/a"; openModal("a", modalTriggerNode)');
+  assert.equal(nodes['model-modal'].hidden, false);
+  assert.equal(nodes['modal-background'].inert, true);
+  run('handleGlobalKeydown({ key:"Escape", preventDefault() {} })');
+  assert.equal(nodes['model-modal'].hidden, true);
+  assert.equal(nodes['modal-background'].inert, false);
+  assert.equal(trigger.focusCount, 1);
+  assert.equal(run('modalCurrentSlug'), '');
+  assert.equal(run('location.hash'), '#/');
+
+  const css = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const modalZ = Number(css.match(/\.modal\s*\{[^}]*?z-index:\s*(\d+)/s)?.[1]);
+  const mobileZ = Number(css.match(/\.mobile-nav\s*\{[^}]*?z-index:\s*(\d+)/s)?.[1]);
+  const compareZ = Number(css.match(/\.compare-tray\s*\{[^}]*?z-index:\s*(\d+)/s)?.[1]);
+  assert.ok(modalZ > mobileZ && modalZ > compareZ, 'detail modal must cover mobile navigation and compare tray');
+});
+
+test('parallel snapshot candidates stop after the first verified payload and enforce byte limits', async () => {
+  const payload = {
+    schemaVersion:3,
+    revision:3,
+    generatedAt:'2026-11-28T12:00:00Z',
+    businessFingerprint:'1'.repeat(64),
+    entriesByBoard:{ overall:[] },
+    models:{},
+    boards:[],
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const sha = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
+  const manifest = {
+    schemaVersion:1,
+    revision:'3',
+    businessFingerprint:payload.businessFingerprint,
+    dataSha256:sha,
+    generatedAt:payload.generatedAt,
+    dataUrl:'https://raw.githubusercontent.com/Aigooz/ai-rankboard/main/leaderboards.json',
+  };
+  let aborted = 0;
+  let started = 0;
+  const context = webContext({
+    fetch: async (url, { signal }) => {
+      started += 1;
+      if (url === manifest.dataUrl) {
+        return new Response(bytes, { headers: { 'Content-Length': String(bytes.byteLength) } });
+      }
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted += 1;
+          reject(Object.assign(new Error('aborted'), { name:'AbortError' }));
+        }, { once:true });
+      });
+    },
+  });
+  vm.runInContext(source, context);
+  context.manifest = manifest;
+  const candidates = vm.runInContext('snapshotPayloadCandidates(manifest.dataUrl)', context);
+  const result = await vm.runInContext('downloadManifestSnapshot(manifest, null)', context);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(result.snapshot.revision, 3);
+  assert.equal(started, candidates.length);
+  assert.equal(aborted, candidates.length - 1);
+
+  const limit = vm.runInContext('MAX_SNAPSHOT_BYTES', context);
+  const oversized = webContext({
+    fetch: async () => new Response('{}', { headers: { 'Content-Length': String(limit + 1) } }),
+  });
+  vm.runInContext(source, oversized);
+  await assert.rejects(
+    vm.runInContext('fetchSnapshotBytes("https://example.test/large.json")', oversized),
+    /超出大小限制/,
+  );
 });

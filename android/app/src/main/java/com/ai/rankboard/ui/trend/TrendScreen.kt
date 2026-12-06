@@ -38,7 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -178,8 +177,8 @@ fun TrendScreen(
 ) {
     val state by vm.state.collectAsState()
     var selectedArticle by remember { mutableStateOf<NewsArticleDto?>(null) }
-    var archiveOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var archiveOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var section by rememberSaveable { mutableStateOf(TrendSection.USAGE) }
     selectedArticle?.let { ArticleReaderSheet(it, onDismiss = { selectedArticle = null }) }
 
@@ -413,8 +412,8 @@ private fun UsageRow(
 ) {
     val wowColor = when {
         entry.wow == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        entry.wow.startsWith("+") -> Color(0xFF16A34A)
-        entry.wow.startsWith("-") -> Color(0xFFDC2626)
+        entry.wow.startsWith("+") -> MaterialTheme.colorScheme.primary
+        entry.wow.startsWith("-") -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     AppCard(

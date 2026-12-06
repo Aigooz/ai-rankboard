@@ -3,7 +3,7 @@ import java.util.Properties
 // Public semantic version source of truth. Release tooling reads these literals.
 // Bump exactly one component per release: breaking -> major, feature -> minor, fix -> patch.
 val appVersionMajor = 0
-val appVersionMinor = 22
+val appVersionMinor = 23
 val appVersionPatch = 0
 
 require(appVersionMajor in 0..2099) {

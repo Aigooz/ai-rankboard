@@ -14,6 +14,19 @@ internal fun hostOf(url: String): String = runCatching {
     java.net.URI(url).host.orEmpty().lowercase(Locale.ROOT)
 }.getOrDefault("")
 
+internal fun snapshotSourceUrlError(url: String): String? {
+    if (url.isBlank()) return "未配置远端快照地址"
+    if (!isSafeHttpsUrl(url)) return "快照地址必须使用不含凭据的 HTTPS"
+    return null
+}
+
+/** Stable revision namespace for source switching across different snapshot origins. */
+internal fun snapshotSourceIdentity(url: String): String {
+    val parsed = parseSafeHttpsUrl(url)
+        ?: return url.trim()
+    return parsed.newBuilder().fragment(null).build().toString()
+}
+
 /**
  * 快照的校验文件地址：把文件名后缀替换为 `.sha256`，保留查询参数与锚点。
  * 例：`.../leaderboards.json?ref=main` -> `.../leaderboards.json.sha256?ref=main`
@@ -134,6 +147,7 @@ private fun githubContentsRepositoryPath(uri: java.net.URI): String {
 internal fun snapshotSourceCandidates(configuredUrl: String, preferredHost: String? = null): List<SnapshotSource> {
     val url = configuredUrl.trim()
     if (url.isBlank()) return emptyList()
+    if (snapshotSourceUrlError(url) != null) return emptyList()
     val canonical = canonicalRawUrl(url)
     val sources = if (canonical == null) {
         listOf(SnapshotSource(url, "自定义数据源", isManifestAuthority = true))

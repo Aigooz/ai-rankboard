@@ -247,7 +247,87 @@ class SnapshotContractTests(unittest.TestCase):
             business_fingerprint(second),
         )
 
-    def test_same_business_core_reuses_old_bytes_and_republishes_new_time(self) -> None:
+    def test_snapshot_output_drops_unsafe_legacy_model_urls(self) -> None:
+        with db.get_conn() as conn:
+            conn.execute(
+                "UPDATE models SET source_url=?, release_date_source_url=? "
+                "WHERE slug='gpt-x'",
+                (
+                    "http://127.0.0.1/model",
+                    "https://user:password@example.com/release",
+                ),
+            )
+        try:
+            model = build_snapshot()["models"]["gpt-x"]
+            self.assertIsNone(model["source_url"])
+            self.assertIsNone(model["release_date_source_url"])
+        finally:
+            with db.get_conn() as conn:
+                conn.execute(
+                    "UPDATE models SET source_url=?, release_date_source_url=? "
+                    "WHERE slug='gpt-x'",
+                    ("https://example.com/gpt-x", None),
+                )
+
+    def test_build_snapshot_reads_one_consistent_database_version(self) -> None:
+        import app.snapshot as snapshot_module
+
+        original_health = snapshot_module.health_info
+        injected = False
+
+        def write_after_first_read(board, history, now):
+            nonlocal injected
+            if not injected:
+                injected = True
+                with db.get_conn() as conn:
+                    conn.execute(
+                        """INSERT INTO models
+                           (slug, display_name, first_seen_at, updated_at)
+                           VALUES (?, ?, ?, ?)""",
+                        (
+                            "concurrent-model",
+                            "Concurrent Model",
+                            "2026-01-01T00:00:00+00:00",
+                            "2026-01-01T00:00:00+00:00",
+                        ),
+                    )
+                    conn.execute(
+                        """INSERT INTO scores
+                           (board_slug, model_slug, rank, score, currency, fetched_at)
+                           VALUES (?, ?, ?, ?, ?, ?)""",
+                        (
+                            "livebench-overall",
+                            "concurrent-model",
+                            3,
+                            1000.0,
+                            "CNY",
+                            "2026-01-01T00:00:00+00:00",
+                        ),
+                    )
+            return original_health(board, history, now)
+
+        try:
+            with patch("app.snapshot.health_info", side_effect=write_after_first_read):
+                snapshot = build_snapshot()
+            self.assertTrue(injected)
+            self.assertNotIn("concurrent-model", snapshot["models"])
+            self.assertNotIn(
+                "concurrent-model",
+                {
+                    entry["slug"]
+                    for entry in snapshot["entriesByBoard"]["livebench-overall"]
+                },
+            )
+        finally:
+            with db.get_conn() as conn:
+                conn.execute(
+                    "DELETE FROM scores WHERE model_slug='concurrent-model'"
+                )
+                conn.execute(
+                    "DELETE FROM models WHERE slug='concurrent-model'"
+                )
+
+    def test_health_changes_publish_without_incrementing_business_revision(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "leaderboards.json"
             first = build_snapshot()
@@ -257,6 +337,7 @@ class SnapshotContractTests(unittest.TestCase):
             first_manifest = json.loads(
                 (Path(tmp) / "leaderboards.manifest.json").read_text(encoding="utf-8")
             )
+            first_fingerprint = business_fingerprint(first)
 
             changed = json.loads(json.dumps(first))
             changed["generatedAt"] = "2099-01-01T00:00:00+08:00"
@@ -269,11 +350,19 @@ class SnapshotContractTests(unittest.TestCase):
                 second = write_artifacts(output)
 
             self.assertEqual(second["revision"], 1)
-            self.assertEqual(second["digest"], first_manifest["dataSha256"])
-            self.assertEqual((Path(tmp) / "leaderboards.json").read_bytes(), original)
+            self.assertEqual(second["businessFingerprint"], first_fingerprint)
+            self.assertNotEqual(second["digest"], first_manifest["dataSha256"])
+            self.assertNotEqual(
+                (Path(tmp) / "leaderboards.json").read_bytes(),
+                original,
+            )
             self.assertEqual(
-                json.loads((Path(tmp) / "leaderboards.manifest.json").read_text(encoding="utf-8")),
-                first_manifest,
+                json.loads(
+                    (Path(tmp) / "leaderboards.manifest.json").read_text(
+                        encoding="utf-8"
+                    )
+                )["dataSha256"],
+                second["digest"],
             )
 
             business_change = json.loads(json.dumps(first))
@@ -292,6 +381,37 @@ class SnapshotContractTests(unittest.TestCase):
                 5,
             )
             self.assertEqual(third_json["publishedAt"], third["manifest"]["publishedAt"])
+
+    def test_data_status_changes_publish_without_business_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "leaderboards.json"
+            first = build_snapshot()
+            with patch("app.snapshot.build_snapshot", return_value=first):
+                first_result = write_artifacts(output)
+            first_bytes = (Path(tmp) / "leaderboards.json").read_bytes()
+
+            changed = json.loads(json.dumps(first))
+            changed["dataStatus"] = {
+                **changed["dataStatus"],
+                "status": (
+                    "ok"
+                    if changed["dataStatus"].get("status") != "ok"
+                    else "degraded"
+                ),
+            }
+            with patch("app.snapshot.build_snapshot", return_value=changed):
+                second = write_artifacts(output)
+
+            self.assertEqual(second["revision"], first_result["revision"])
+            self.assertEqual(
+                second["businessFingerprint"],
+                first_result["businessFingerprint"],
+            )
+            self.assertNotEqual(second["digest"], first_result["digest"])
+            self.assertNotEqual(
+                (Path(tmp) / "leaderboards.json").read_bytes(),
+                first_bytes,
+            )
 
 
 if __name__ == "__main__":

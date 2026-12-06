@@ -28,6 +28,14 @@ class ReleaseTests(unittest.TestCase):
             ]
         )
         self.source = release.AppVersion(0, 21, 0)
+        self.ios_project = "\n".join(
+            [
+                "settings:",
+                "  base:",
+                "    MARKETING_VERSION: 0.21.0",
+                "    CURRENT_PROJECT_VERSION: 21000",
+            ]
+        )
         self.manifest = {
             "versionCode": 21000,
             "versionName": "0.21.0",
@@ -40,6 +48,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.read_source_version(self.gradle), self.source)
         self.assertEqual(release.version_code(self.source), 21000)
         self.assertEqual(release.version_code(release.AppVersion(1, 2, 3)), 1_002_003)
+
+    def test_ios_version_matches_android_semver_and_version_code(self):
+        self.assertEqual(release.read_ios_version(self.ios_project), (self.source, 21000))
+        release.validate_ios_version(self.ios_project, self.source)
+
+    def test_ios_version_rejects_drift(self):
+        cases = [
+            self.ios_project.replace("MARKETING_VERSION: 0.21.0", "MARKETING_VERSION: 0.20.0"),
+            self.ios_project.replace("CURRENT_PROJECT_VERSION: 21000", "CURRENT_PROJECT_VERSION: 84"),
+            self.ios_project.replace("CURRENT_PROJECT_VERSION: 21000", "CURRENT_PROJECT_VERSION: 0"),
+            self.ios_project + "\n    CURRENT_PROJECT_VERSION: 21001",
+            "",
+        ]
+        for project in cases:
+            with self.subTest(project=project), self.assertRaises(ValueError):
+                release.validate_ios_version(project, self.source)
 
     def test_source_version_rejects_drift_or_invalid_components(self):
         cases = [
@@ -152,20 +176,29 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             gradle = root / "build.gradle.kts"
+            ios_project = root / "project.yml"
             changelog = root / "CHANGELOG.md"
             output = root / "out"
             gradle.write_text(self.gradle, encoding="utf-8")
+            ios_project.write_text(self.ios_project, encoding="utf-8")
             changelog.write_text(
                 "## v0.21.0\n\n- New\n\n## v0.20.36\n- Old\n", encoding="utf-8"
             )
             with (
                 patch.object(release, "GRADLE_PATH", gradle),
+                patch.object(release, "IOS_PROJECT_PATH", ios_project),
                 patch.object(release, "CHANGELOG_PATH", changelog),
                 patch.object(release, "download", broken_download),
             ):
                 with self.assertRaises(OSError):
                     release.prepare(output)
             self.assertEqual(list(output.iterdir()), [])
+
+    def test_repository_android_ios_and_changelog_versions_are_consistent(self):
+        source = release.load_source_version()
+        release.validate_changelog_version(
+            release.CHANGELOG_PATH.read_text(encoding="utf-8"), source
+        )
 
 
 if __name__ == "__main__":
