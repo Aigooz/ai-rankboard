@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
@@ -58,6 +59,7 @@ private data class MoreTool(
 @Composable
 fun MoreScreen(
     onOpenCompare: () -> Unit,
+    onOpenTrends: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenRelay: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -158,6 +160,17 @@ fun MoreScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    MoreToolCard(
+                        tool = MoreTool(
+                            title = "趋势与模型动态",
+                            subtitle = "模型发布节奏、行业趋势与资讯",
+                            icon = Icons.AutoMirrored.Filled.TrendingUp,
+                            accent = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenTrends,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontal = true,
+                    )
                 }
             }
             if (sourceIds.isNotEmpty()) {

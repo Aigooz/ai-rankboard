@@ -75,6 +75,7 @@ import com.ai.rankboard.data.Periods
 import com.ai.rankboard.ui.common.AppCard
 import com.ai.rankboard.ui.common.AppWordmark
 import com.ai.rankboard.ui.common.HeaderIconAction
+import com.ai.rankboard.ui.common.InlineIconAction
 import com.ai.rankboard.ui.common.MetricTile
 import com.ai.rankboard.ui.common.MobileEyebrow
 import com.ai.rankboard.ui.common.MobileStatPill
@@ -1475,55 +1476,26 @@ private fun ModelRow(
                 width = if (compact) 30.dp else 34.dp,
             )
             VendorIcon(vendor = entry.vendor, size = if (compact) 23.dp else 26.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = parseModelStrength(entry.displayName).first,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    parseModelStrength(entry.displayName).second?.let { strength ->
-                        Spacer(Modifier.width(5.dp))
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                        ) {
-                            Text(
-                                text = strength,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(top = 2.dp),
-                ) {
-                    Text(
-                        text = listOfNotNull(
-                            entry.vendor,
-                            entry.paramsB?.let { "${formatParams(it)}B" },
-                        ).filter { it.isNotBlank() }.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = releaseDateLabel(entry.releaseDate),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
+            val (modelName, strength) = parseModelStrength(entry.displayName)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = modelName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = listOfNotNull(
+                        entry.vendor,
+                        entry.paramsB?.let { "${formatParams(it)}B" },
+                        releaseDateLabel(entry.releaseDate).takeIf { it != "日期待核实" },
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Spacer(Modifier.width(4.dp))
             Column(horizontalAlignment = Alignment.End) {
@@ -1537,12 +1509,16 @@ private fun ModelRow(
                     fontFamily = FontFamily.Monospace,
                     color = scoreColor(entry.score, scoreMin, scoreMax),
                 )
+                strength?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
             }
-            if (onToggleCompare != null) HeaderIconAction(
+            if (onToggleCompare != null) InlineIconAction(
                 icon = Icons.AutoMirrored.Filled.CompareArrows,
                 contentDescription = if (inCompare) "移出对比 ${entry.displayName}" else "加入对比 ${entry.displayName}",
                 onClick = onToggleCompare,
-                containerColor = if (inCompare) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                tint = if (inCompare) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

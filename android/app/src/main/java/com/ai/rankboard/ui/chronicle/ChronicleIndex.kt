@@ -44,6 +44,16 @@ internal data class ChronicleResult(
     val currency: String? = null,
 )
 
+internal data class ChronicleGroup(
+    val canonical: ChronicleRecord,
+    val members: List<ChronicleRecord>,
+) {
+    val date get() = canonical.date
+    val providerCount get() = members.count { it.directoryEntry != null }
+    val hasPrice get() = members.any { it.hasPrice }
+    val hasScore get() = members.any { it.hasScore }
+}
+
 internal const val UNKNOWN_YEAR = "日期待核实"
 internal const val ALL_YEARS = "全部"
 
@@ -115,3 +125,27 @@ internal fun ChronicleRecord.matches(terms: List<String>): Boolean = terms.all {
 }
 
 internal fun chronicleSearchTerms(query: String): List<String> = query.trim().split(queryWhitespace).filter(String::isNotEmpty)
+
+internal fun groupChronicle(records: List<ChronicleRecord>): List<ChronicleGroup> =
+    records.groupBy { record ->
+        val date = record.date?.toString() ?: "unknown"
+        val name = record.model.displayName.lowercase().filter(Char::isLetterOrDigit)
+        "$date|$name"
+    }.values.map { members ->
+        val ordered = members.sortedWith(
+            compareBy<ChronicleRecord> { it.directoryEntry != null }
+                .thenByDescending { it.hasScore }
+                .thenBy { it.model.displayName },
+        )
+        ChronicleGroup(ordered.first(), ordered)
+    }.sortedWith(compareByDescending<ChronicleGroup> { it.date }.thenBy { it.canonical.model.displayName })
+
+internal fun ChronicleGroup.matches(terms: List<String>): Boolean = terms.all { term ->
+    members.any { record ->
+        record.model.displayName.contains(term, ignoreCase = true) ||
+            record.model.slug.contains(term, ignoreCase = true) ||
+            record.model.vendor.orEmpty().contains(term, ignoreCase = true) ||
+            record.directoryEntry?.providerName.orEmpty().contains(term, ignoreCase = true) ||
+            record.directoryEntry?.id.orEmpty().contains(term, ignoreCase = true)
+    }
+}

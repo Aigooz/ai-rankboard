@@ -30,6 +30,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.TextButton
@@ -233,44 +234,91 @@ private fun BudgetPicks(taskEntries: Map<String, List<EntryDto>>, onOpenModel: (
             .sortedWith(compareBy<Pair<EntryDto, Double>> { it.first.rank }.thenBy { it.second })
             .take(5).toList()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("任务与预算", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(listOf("overall" to "综合") + SCENARIO_BOARDS.map { it.slug to it.label }) { (slug, label) ->
-                FilterChip(selected = task == slug, onClick = { task = slug }, label = { Text(label) })
+    AppCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("任务与预算", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("按任务榜排名筛选，价格按使用比例估算", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Text("${candidates.size} 个候选", Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelSmall)
+                }
             }
-        }
-        OutlinedTextField(
-            value = budget,
-            onValueChange = { budget = it },
-            label = { Text("预算上限 ¥ / 百万 token") },
-            placeholder = { Text("不限") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            isError = invalid,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        TextButton(onClick = { showMix = !showMix }) {
-            Text("输入 $inputPercent% · 输出 ${100 - inputPercent}%${if (showMix) " · 收起" else " · 调整"}")
-        }
-        if (showMix) {
-            Slider(value = inputPercent.toFloat(), onValueChange = { inputPercent = it.toInt() }, valueRange = 0f..100f, steps = 19)
-            Text("美元按 ¥$USD_TO_CNY_RATE 折算", style = MaterialTheme.typography.bodySmall)
-        }
-        if (candidates.isEmpty()) {
-            Text(when {
-                invalid -> "请输入非负预算"
-                entries.isEmpty() -> "该任务暂无榜单数据"
-                else -> "没有符合预算且有可用报价的模型"
-            }, style = MaterialTheme.typography.bodySmall)
-        }
-        candidates.forEach { (entry, price) ->
-            TextButton(onClick = { onOpenModel(entry.slug) }, modifier = Modifier.fillMaxWidth()) {
-                Text("#${entry.rank}  ${entry.displayName}", Modifier.weight(1f))
-                Text(formatBlendedPriceText(price))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf("overall" to "综合") + SCENARIO_BOARDS.map { it.slug to it.label }) { (slug, label) ->
+                    FilterChip(selected = task == slug, onClick = { task = slug }, label = { Text(label) })
+                }
+            }
+            OutlinedTextField(
+                value = budget,
+                onValueChange = { budget = it },
+                label = { Text("预算上限 ¥ / 百万 token") },
+                placeholder = { Text("不限") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                isError = invalid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("输入 $inputPercent% · 输出 ${100 - inputPercent}%", Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { showMix = !showMix }) { Text(if (showMix) "收起" else "调整比例") }
+            }
+            if (showMix) {
+                Slider(value = inputPercent.toFloat(), onValueChange = { inputPercent = it.toInt() }, valueRange = 0f..100f, steps = 19)
+                Text("美元按 ¥$USD_TO_CNY_RATE 折算", style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            if (candidates.isEmpty()) {
+                Text(when {
+                    invalid -> "请输入非负预算"
+                    entries.isEmpty() -> "该任务暂无榜单数据"
+                    else -> "没有符合预算且有可用报价的模型"
+                }, style = MaterialTheme.typography.bodySmall)
+            }
+            candidates.forEachIndexed { index, (entry, price) ->
+                BudgetCandidateRow(index + 1, entry, price, onOpenModel)
             }
         }
     }
+}
+
+@Composable
+private fun BudgetCandidateRow(index: Int, entry: EntryDto, price: Double, onOpenModel: (String) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .clickable { onOpenModel(entry.slug) }
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("#$index", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold)
+        VendorIcon(vendor = entry.vendor, size = 22.dp)
+        val (modelName, strength) = parseSelectionModel(entry.displayName)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(modelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(entry.vendor, strength, entry.score?.let { "榜内得分 ${formatOneDecimal(it)}" }).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(formatBlendedPriceText(price), style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary, maxLines = 1)
+    }
+}
+
+private fun parseSelectionModel(displayName: String): Pair<String, String?> {
+    val match = Regex("\\s*\\((xhigh|high|medium|low|max|non-reasoning|reasoning)( with fallback)?\\)$")
+        .find(displayName) ?: return displayName to null
+    val strength = match.groupValues[1].replaceFirstChar { it.uppercase() } +
+        if (match.groupValues[2].isNotBlank()) " FB" else ""
+    return displayName.removeRange(match.range) to strength
 }
 
 internal fun blendedTaskPrice(entry: EntryDto, inputPercent: Int): Double? {

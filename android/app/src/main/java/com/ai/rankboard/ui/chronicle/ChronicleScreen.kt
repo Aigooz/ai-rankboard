@@ -69,28 +69,30 @@ fun ChronicleScreen(onOpenModel: (String) -> Unit) {
         val currentDirectory = directory
         records = withContext(Dispatchers.Default) { buildChronicle(currentSnapshot, currentDirectory) }
     }
+    val groups = remember(records) { groupChronicle(records.orEmpty()) }
     var query by rememberSaveable { mutableStateOf("") }
     var period by rememberSaveable { mutableStateOf(ALL_YEARS) }
     var scope by rememberSaveable { mutableStateOf("全部来源") }
     var expandedSlug by rememberSaveable { mutableStateOf<String?>(null) }
-    val catalog = remember(records, scope) {
-        records.orEmpty().filter { record ->
+    val catalog = remember(groups, scope) {
+        groups.filter { group ->
             when (scope) {
-                "榜单档案" -> record.directoryEntry == null
-                "API 目录" -> record.directoryEntry != null
+                "榜单档案" -> group.members.any { it.directoryEntry == null }
+                "API 目录" -> group.members.any { it.directoryEntry != null }
                 else -> true
             }
         }
     }
     val visible = remember(catalog, query, period) {
         val terms = chronicleSearchTerms(query)
-        catalog.filter { record ->
+        catalog.filter { group ->
+            val year = group.date?.year
             val matchesPeriod = when (period) {
-                ALL_YEARS -> record.date == null || record.date.year >= 2024
-                "2024前" -> record.date?.year?.let { it < 2024 } == true
-                else -> record.group == period
+                ALL_YEARS -> year == null || year >= 2024
+                "2024前" -> year?.let { it < 2024 } == true
+                else -> year?.toString() == period
             }
-            matchesPeriod && record.matches(terms)
+            matchesPeriod && group.matches(terms)
         }
     }
     var showSources by rememberSaveable { mutableStateOf(false) }
@@ -116,7 +118,7 @@ fun ChronicleScreen(onOpenModel: (String) -> Unit) {
                 ChronicleMenu(scope, listOf("全部来源", "榜单档案", "API 目录")) { scope = it }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (records != null) Text("${visible.size} 条记录", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                if (records != null) Text("${visible.size} 个模型", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = { showSources = !showSources }) { Text(if (showSources) "收起资料" else "数据说明") }
             }
             if (showSources) Text(
@@ -129,9 +131,9 @@ fun ChronicleScreen(onOpenModel: (String) -> Unit) {
                 records == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(16.dp))
                 visible.isEmpty() -> Text("没有符合条件的记录", Modifier.padding(16.dp))
                 else -> LazyColumn(state = scroll, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-                    items(visible.size, key = { visible[it].model.slug }) { index ->
-                        val record = visible[index]
-                        val month = record.date?.toString()?.take(7) ?: UNKNOWN_YEAR
+                    items(visible.size, key = { visible[it].canonical.model.slug }) { index ->
+                        val group = visible[index]
+                        val month = group.date?.toString()?.take(7) ?: UNKNOWN_YEAR
                         val previous = visible.getOrNull(index - 1)
                         val previousMonth = previous?.let { it.date?.toString()?.take(7) ?: UNKNOWN_YEAR }
                         if (month != previousMonth) {
@@ -141,8 +143,8 @@ fun ChronicleScreen(onOpenModel: (String) -> Unit) {
                                 fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                             )
                         }
-                        ChronicleRow(record, expandedSlug == record.model.slug,
-                            onToggle = { expandedSlug = if (expandedSlug == record.model.slug) null else record.model.slug },
+                        ChronicleRow(group, expandedSlug == group.canonical.model.slug,
+                            onToggle = { expandedSlug = if (expandedSlug == group.canonical.model.slug) null else group.canonical.model.slug },
                             onOpenModel = onOpenModel,
                         )
                     }
@@ -169,15 +171,19 @@ private fun ChronicleMenu(label: String, options: List<String>, onSelect: (Strin
 }
 
 @Composable
-private fun ChronicleRow(record: ChronicleRecord, expanded: Boolean, onToggle: () -> Unit, onOpenModel: (String) -> Unit) {
+private fun ChronicleRow(group: ChronicleGroup, expanded: Boolean, onToggle: () -> Unit, onOpenModel: (String) -> Unit) {
     val context = LocalContext.current
+    val record = group.canonical
     val source = record.model.releaseDateSourceUrl ?: record.model.sourceUrl
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (expanded) "收起记录" else "展开记录", onClick = onToggle)
         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(record.model.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
-                listOfNotNull(record.date?.toString() ?: UNKNOWN_YEAR, record.model.vendor, record.model.license)
+                listOfNotNull(
+                    record.date?.toString() ?: UNKNOWN_YEAR,
+                    if (group.providerCount > 1) "${group.providerCount} 个平台" else record.model.vendor,
+                )
                     .ifEmpty { listOf(UNKNOWN_YEAR) }.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -185,8 +191,47 @@ private fun ChronicleRow(record: ChronicleRecord, expanded: Boolean, onToggle: (
         Icon(Icons.Filled.ExpandMore, null, Modifier.rotate(if (expanded) 180f else 0f))
     }
     if (expanded) {
-        record.directoryEntry?.let {
-            Text(it.id, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        group.members.forEach { member ->
+            val directory = member.directoryEntry
+            if (directory != null) {
+                Column(Modifier.fillMaxWidth().padding(top = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(directory.providerName, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Text("USD / 百万 token", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("输入 ${directory.input?.let(::formatValue) ?: "未知"} · 输出 ${directory.output?.let(::formatValue) ?: "未知"}",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(directory.id, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                member.results.forEach { result ->
+                    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(result.board.name, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            listOfNotNull(result.board.source?.name ?: result.board.sourceId.takeIf { it.isNotBlank() },
+                                result.version?.takeIf { it.isNotBlank() },
+                                result.observedAt.take(10).ifBlank { "采集日期未知" }).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val score = result.score?.let {
+                            "得分 ${formatValue(it)} ${result.board.metric?.unit.orEmpty()}".trimEnd()
+                        } ?: "暂无分数"
+                        Text(listOfNotNull(score, result.rank?.takeIf { it > 0 }?.let { "第 $it 名" }).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (result.priceIn != null || result.priceOut != null) {
+                            Text("每百万 token · ${result.currency.orEmpty()} · 输入 ${result.priceIn?.let(::formatValue) ?: "未知"} / 输出 ${result.priceOut?.let(::formatValue) ?: "未知"}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        if (group.members.none { it.directoryEntry == null } && group.members.all { it.results.isEmpty() }) {
+            Text("暂无成绩或报价", style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isSafeBrowserUrl(source)) TextButton(onClick = { openUrl(context, source) }) {
@@ -198,28 +243,6 @@ private fun ChronicleRow(record: ChronicleRecord, expanded: Boolean, onToggle: (
             }
             if (record.directoryEntry == null && (record.model.hasScores || record.hasPrice || record.model.catalogSource != null)) {
                 TextButton(onClick = { onOpenModel(record.model.slug) }) { Text("模型详情") }
-            }
-        }
-        if (record.results.isEmpty()) Text("暂无成绩或报价", style = MaterialTheme.typography.bodySmall)
-        record.results.forEach { result ->
-            Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(result.board.name, style = MaterialTheme.typography.labelLarge)
-                Text(
-                    listOfNotNull(result.board.source?.name ?: result.board.sourceId.takeIf { it.isNotBlank() },
-                        result.version?.takeIf { it.isNotBlank() }, result.observedAt.take(10).ifBlank { "采集日期未知" })
-                        .joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val score = result.score?.let { "得分 ${formatValue(it)} ${result.board.metric?.unit.orEmpty()}".trimEnd() }
-                    ?: "暂无分数"
-                if (record.directoryEntry == null) {
-                    Text(listOfNotNull(score, result.rank?.takeIf { it > 0 }?.let { "第 $it 名" }).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                if (result.priceIn != null || result.priceOut != null) {
-                    Text("每百万 token · ${result.currency.orEmpty()} · 输入 ${result.priceIn?.let(::formatValue) ?: "未知"} / 输出 ${result.priceOut?.let(::formatValue) ?: "未知"}",
-                        style = MaterialTheme.typography.bodySmall)
-                }
             }
         }
     }

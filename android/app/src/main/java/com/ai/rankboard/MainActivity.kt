@@ -66,7 +66,6 @@ private val TOP_LEVEL_DESTINATIONS = listOf(
     RankboardBottomTab("home", "榜单", Icons.Filled.BarChart),
     RankboardBottomTab("chronicle", "纪年", Icons.Filled.History),
     RankboardBottomTab("select", "选型", Icons.Filled.Tune),
-    RankboardBottomTab("trends", "趋势", Icons.AutoMirrored.Filled.TrendingUp),
     RankboardBottomTab("compare", "对比", Icons.AutoMirrored.Filled.CompareArrows),
     RankboardBottomTab("more", "工具", Icons.Filled.GridView),
 )
@@ -224,6 +223,7 @@ class MainActivity : ComponentActivity() {
                         composable("more") {
                             MoreScreen(
                                 onOpenCompare = { navController.navigate("compare") },
+                                onOpenTrends = { navController.navigate("trends") },
                                 onOpenFavorites = { navController.navigate("favorites") },
                                 onOpenRelay = { navController.navigate("relay") },
                                 onOpenSettings = { navController.navigate("settings") },
