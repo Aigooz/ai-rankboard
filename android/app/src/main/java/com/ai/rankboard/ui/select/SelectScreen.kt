@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,10 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -36,12 +42,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,8 +60,9 @@ import com.ai.rankboard.data.PriceTierPicks
 import com.ai.rankboard.data.ScenarioRecommendation
 import com.ai.rankboard.data.blendedPriceCny
 import com.ai.rankboard.data.isLikelyOpenSourceLicense
+import com.ai.rankboard.data.normalizeCurrency
+import com.ai.rankboard.data.USD_TO_CNY_RATE
 import com.ai.rankboard.ui.common.AppCard
-import com.ai.rankboard.ui.common.MobileEyebrow
 import com.ai.rankboard.ui.common.MobilePageHeader
 import com.ai.rankboard.ui.common.RankboardSegmentedTab
 import com.ai.rankboard.ui.common.VendorIcon
@@ -88,15 +97,16 @@ fun SelectScreen(
     ),
 ) {
     val state by vm.state.collectAsState()
+    var showReference by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             MobilePageHeader(
-                eyebrow = "SELECT / 选型",
+                eyebrow = "",
                 title = "按任务挑模型",
-                subtitle = "先看场景，再比能力与成本；同分不跨榜相加。",
                 onBack = if (isRoot) null else onBack,
+                compact = true,
             )
         },
     ) { padding ->
@@ -136,38 +146,17 @@ fun SelectScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    item { BudgetPicks(state.taskEntries, onOpenModel) }
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    MobileEyebrow("DECISION DESK", color = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        "先场景，后价格",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                                    selectionHeroMetric("${state.scenarios.size}", "个场景")
-                                    selectionHeroMetric("${state.valuePicks.size}", "个性价比")
-                                    selectionHeroMetric("${state.latest.size}", "个新模型")
-                                }
-                            }
+                        TextButton(onClick = { showReference = !showReference }) {
+                            Text(if (showReference) "收起参考榜单" else "查看参考榜单")
                         }
                     }
+                    if (showReference) {
                     if (state.snapshotDate.isNotBlank()) {
                         item {
                             Text(
-                                "混合价 = 3×输入 + 输出 · 数据快照 ${state.snapshotDate}",
+                                "参考榜单按 75% 输入、25% 输出估算 · ${state.snapshotDate}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -220,9 +209,84 @@ fun SelectScreen(
                             )
                         }
                     }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BudgetPicks(taskEntries: Map<String, List<EntryDto>>, onOpenModel: (String) -> Unit) {
+    var task by rememberSaveable { mutableStateOf("overall") }
+    var budget by rememberSaveable { mutableStateOf("") }
+    var inputPercent by rememberSaveable { mutableStateOf(75) }
+    var showMix by rememberSaveable { mutableStateOf(false) }
+    val ceiling = budget.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+    val invalid = budget.isNotBlank() && ceiling == null
+    val entries = taskEntries[task].orEmpty()
+    val candidates = remember(entries, ceiling, invalid, inputPercent) {
+        if (invalid) emptyList() else entries.asSequence()
+            .filter { it.rank > 0 }
+            .mapNotNull { entry -> blendedTaskPrice(entry, inputPercent)?.let { entry to it } }
+            .filter { ceiling == null || it.second <= ceiling }
+            .sortedWith(compareBy<Pair<EntryDto, Double>> { it.first.rank }.thenBy { it.second })
+            .take(5).toList()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("任务与预算", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf("overall" to "综合") + SCENARIO_BOARDS.map { it.slug to it.label }) { (slug, label) ->
+                FilterChip(selected = task == slug, onClick = { task = slug }, label = { Text(label) })
+            }
+        }
+        OutlinedTextField(
+            value = budget,
+            onValueChange = { budget = it },
+            label = { Text("预算上限 ¥ / 百万 token") },
+            placeholder = { Text("不限") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            isError = invalid,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextButton(onClick = { showMix = !showMix }) {
+            Text("输入 $inputPercent% · 输出 ${100 - inputPercent}%${if (showMix) " · 收起" else " · 调整"}")
+        }
+        if (showMix) {
+            Slider(value = inputPercent.toFloat(), onValueChange = { inputPercent = it.toInt() }, valueRange = 0f..100f, steps = 19)
+            Text("美元按 ¥$USD_TO_CNY_RATE 折算", style = MaterialTheme.typography.bodySmall)
+        }
+        if (candidates.isEmpty()) {
+            Text(when {
+                invalid -> "请输入非负预算"
+                entries.isEmpty() -> "该任务暂无榜单数据"
+                else -> "没有符合预算且有可用报价的模型"
+            }, style = MaterialTheme.typography.bodySmall)
+        }
+        candidates.forEach { (entry, price) ->
+            TextButton(onClick = { onOpenModel(entry.slug) }, modifier = Modifier.fillMaxWidth()) {
+                Text("#${entry.rank}  ${entry.displayName}", Modifier.weight(1f))
+                Text(formatBlendedPriceText(price))
+            }
+        }
+    }
+}
+
+internal fun blendedTaskPrice(entry: EntryDto, inputPercent: Int): Double? {
+    val rate = when (normalizeCurrency(entry.currency)) {
+        "CNY" -> 1.0
+        "USD" -> USD_TO_CNY_RATE
+        else -> return null
+    }
+    val input = entry.priceIn?.takeIf { it.isFinite() && it >= 0 }
+    val output = entry.priceOut?.takeIf { it.isFinite() && it >= 0 }
+    val share = inputPercent / 100.0
+    return when (inputPercent) {
+        0 -> output?.times(rate)
+        100 -> input?.times(rate)
+        in 1..99 -> if (input != null && output != null) (input * share + output * (1 - share)) * rate else null
+        else -> null
     }
 }
 

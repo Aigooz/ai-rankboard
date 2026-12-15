@@ -111,6 +111,9 @@ data class BoardHistoryDto(
 data class BoardHistoryEntryDto(
     val slug: String = "", @SerializedName("display_name") val displayName: String? = null,
     val rank: Int? = null, val score: Double? = null,
+    @SerializedName("price_in") val priceIn: Double? = null,
+    @SerializedName("price_out") val priceOut: Double? = null,
+    val currency: String? = null,
 )
 
 data class EntryDto(

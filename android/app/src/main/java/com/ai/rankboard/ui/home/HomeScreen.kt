@@ -46,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,6 +102,8 @@ fun HomeScreen(
     onOpenModel: (String) -> Unit,
     onOpenCompare: () -> Unit,
     onOpenFavorites: () -> Unit,
+    compareSelection: List<String> = emptyList(),
+    onToggleCompare: (String) -> Unit = {},
     defaultTab: String = "overall",
     compactList: Boolean = false,
     showOverview: Boolean = true,
@@ -113,6 +116,7 @@ fun HomeScreen(
 ) {
     val state by vm.state.collectAsState()
     var filterSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var showSources by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -138,11 +142,15 @@ fun HomeScreen(
                         contentDescription = "打开我的收藏",
                         onClick = onOpenFavorites,
                     )
-                    HeaderIconAction(
-                        icon = Icons.AutoMirrored.Filled.CompareArrows,
-                        contentDescription = "打开模型对比",
-                        onClick = onOpenCompare,
-                    )
+                }
+            }
+        },
+        bottomBar = {
+            if (compareSelection.isNotEmpty()) {
+                Surface(tonalElevation = 2.dp) {
+                    TextButton(onClick = onOpenCompare, modifier = Modifier.fillMaxWidth()) {
+                        Text("已选 ${compareSelection.size} 个 · 查看对比")
+                    }
                 }
             }
         },
@@ -176,7 +184,7 @@ fun HomeScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 item(key = "discovery-search") {
                     Row(
@@ -201,7 +209,22 @@ fun HomeScreen(
                         onSelect = vm::selectTab,
                     )
                 }
-                item(key = "board-spotlight") {
+                item(key = "board-summary") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = activeBoard?.name.orEmpty(),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { filterSheetOpen = true }) { Text("切换榜单") }
+                        TextButton(onClick = { showSources = !showSources }) {
+                            Text(if (showSources) "收起详情" else "榜单详情")
+                        }
+                    }
+                }
+                if (showSources) item(key = "board-spotlight") {
                     BoardSpotlight(
                         state = state,
                         board = activeBoard,
@@ -211,13 +234,13 @@ fun HomeScreen(
                         onSwitchBoard = { filterSheetOpen = true },
                     )
                 }
-                item(key = "source-coverage") {
+                if (showSources) item(key = "source-coverage") {
                     SourceCoverageCard(
                         sources = state.sourceCoverage,
                         activeSourceId = activeBoard?.sourceId,
                     )
                 }
-                item(key = "board-provenance") {
+                if (showSources) item(key = "board-provenance") {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         com.ai.rankboard.ui.common.BoardTrustCard(
                             activeBoard,
@@ -241,7 +264,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (state.entries.isNotEmpty() && showOverview) {
+                if (state.entries.isNotEmpty() && showOverview && showSources) {
                     item(key = "leaderboard-overview") {
                         LeaderboardOverview(
                             state = state,
@@ -260,7 +283,6 @@ fun HomeScreen(
                             verticalAlignment = Alignment.Bottom,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                MobileEyebrow("LEADERBOARD")
                                 Text(
                                     text = "完整榜单",
                                     style = MaterialTheme.typography.titleLarge,
@@ -301,6 +323,8 @@ fun HomeScreen(
                         scoreMax = state.scoreMax,
                         compact = compactList,
                         onClick = { onOpenModel(entry.slug) },
+                        inCompare = entry.slug in compareSelection,
+                        onToggleCompare = { onToggleCompare(entry.slug) },
                     )
                 }
                 item(key = "list-footer") {
@@ -372,16 +396,7 @@ private fun DimensionRail(
         val index = HOME_TABS.indexOfFirst { it.dimension == selected }
         if (index >= 0) listState.animateScrollToItem(index)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MobileEyebrow("榜单类型")
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${HOME_TABS.size} 个分类",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+    Column {
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1440,8 +1455,10 @@ private fun ModelRow(
     scoreMax: Double?,
     onClick: () -> Unit,
     compact: Boolean = false,
+    inCompare: Boolean = false,
+    onToggleCompare: (() -> Unit)? = null,
 ) {
-    AppCard(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1520,16 +1537,15 @@ private fun ModelRow(
                     fontFamily = FontFamily.Monospace,
                     color = scoreColor(entry.score, scoreMin, scoreMax),
                 )
-                ScoreBar(
-                    score = entry.score,
-                    minScore = scoreMin,
-                    maxScore = scoreMax,
-                    modifier = Modifier
-                        .width(if (compact) 44.dp else 54.dp)
-                        .padding(top = 3.dp),
-                )
             }
+            if (onToggleCompare != null) HeaderIconAction(
+                icon = Icons.AutoMirrored.Filled.CompareArrows,
+                contentDescription = if (inCompare) "移出对比 ${entry.displayName}" else "加入对比 ${entry.displayName}",
+                onClick = onToggleCompare,
+                containerColor = if (inCompare) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+            )
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     }
 }
 

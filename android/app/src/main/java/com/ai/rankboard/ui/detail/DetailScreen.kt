@@ -89,6 +89,9 @@ fun DetailScreen(
     slug: String,
     onBack: () -> Unit,
     onOpenModel: (String) -> Unit,
+    compareSelection: List<String> = emptyList(),
+    onToggleCompare: (String) -> Unit = {},
+    onOpenCompare: () -> Unit = {},
     vm: DetailViewModel = viewModel(
         key = slug,
         factory = DetailViewModel.factory(
@@ -109,8 +112,9 @@ fun DetailScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            MobilePageHeader(
-                eyebrow = "MODEL PROFILE / 模型档案",
+            Column {
+                MobilePageHeader(
+                eyebrow = "",
                 title = "模型档案",
                 subtitle = state.model?.vendor?.takeIf { it.isNotBlank() }
                     ?.let { "$it · 成绩、发布日期与来源" }
@@ -129,6 +133,17 @@ fun DetailScreen(
                     )
                 },
             )
+                if (state.model?.slug == slug) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onToggleCompare(slug) }) {
+                            Text(if (slug in compareSelection) "移出对比" else "加入对比")
+                        }
+                        if (compareSelection.isNotEmpty()) TextButton(onClick = onOpenCompare) {
+                            Text("查看对比 (${compareSelection.size})")
+                        }
+                    }
+                }
+            }
         },
     ) { padding ->
         val model = state.model

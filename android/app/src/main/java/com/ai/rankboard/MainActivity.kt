@@ -14,9 +14,12 @@ import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +40,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ai.rankboard.ui.about.AboutScreen
 import com.ai.rankboard.ui.compare.CompareScreen
+import com.ai.rankboard.ui.compare.CompareViewModel
+import com.ai.rankboard.ui.chronicle.ChronicleScreen
 import com.ai.rankboard.ui.detail.DetailScreen
 import com.ai.rankboard.ui.favorites.FavoritesScreen
 import com.ai.rankboard.ui.home.HomeScreen
@@ -59,6 +64,7 @@ import kotlinx.coroutines.launch
 
 private val TOP_LEVEL_DESTINATIONS = listOf(
     RankboardBottomTab("home", "榜单", Icons.Filled.BarChart),
+    RankboardBottomTab("chronicle", "纪年", Icons.Filled.History),
     RankboardBottomTab("select", "选型", Icons.Filled.Tune),
     RankboardBottomTab("trends", "趋势", Icons.AutoMirrored.Filled.TrendingUp),
     RankboardBottomTab("compare", "对比", Icons.AutoMirrored.Filled.CompareArrows),
@@ -108,6 +114,17 @@ class MainActivity : ComponentActivity() {
             var downloadProgress by remember { mutableStateOf<DownloadProgress?>(null) }
             var updateMessage by remember { mutableStateOf("") }
             val updateScope = rememberCoroutineScope()
+            val snackbar = remember { SnackbarHostState() }
+            fun toggleCompare(slug: String) {
+                val current = app.settingsStore.settings.value.compareModels
+                when {
+                    slug in current -> app.settingsStore.setCompareModels(current - slug)
+                    current.size < CompareViewModel.MAX_MODELS -> app.settingsStore.setCompareModels(current + slug)
+                    else -> updateScope.launch { snackbar.showSnackbar("最多同时对比 ${CompareViewModel.MAX_MODELS} 个模型") }
+                }
+            }
+            fun openCompare() = navController.navigate("compare") { launchSingleTop = true }
+            fun openModel(slug: String) = navController.navigate("model/${android.net.Uri.encode(slug)}")
             var awaitingInstallPermission by rememberSaveable { mutableStateOf(false) }
             var permissionVersionCode by rememberSaveable { mutableStateOf(0) }
 
@@ -161,6 +178,7 @@ class MainActivity : ComponentActivity() {
 
                 Scaffold(
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = { SnackbarHost(snackbar) },
                     bottomBar = {
                         if (TOP_LEVEL_DESTINATIONS.any { it.route == currentRoute }) {
                             RankboardBottomBar(
@@ -186,12 +204,10 @@ class MainActivity : ComponentActivity() {
                     ) {
                         composable("home") {
                             HomeScreen(
-                                onOpenModel = { slug -> navController.navigate("model/$slug") },
-                                onOpenCompare = {
-                                    navController.navigate("compare") {
-                                        launchSingleTop = true
-                                    }
-                                },
+                                onOpenModel = ::openModel,
+                                onOpenCompare = ::openCompare,
+                                compareSelection = settings.compareModels,
+                                onToggleCompare = ::toggleCompare,
                                 onOpenFavorites = {
                                     navController.navigate("favorites") {
                                         launchSingleTop = true
@@ -201,6 +217,9 @@ class MainActivity : ComponentActivity() {
                                 compactList = settings.compactList,
                                 showOverview = settings.showOverview,
                             )
+                        }
+                        composable("chronicle") {
+                            ChronicleScreen(onOpenModel = ::openModel)
                         }
                         composable("more") {
                             MoreScreen(
@@ -228,6 +247,9 @@ class MainActivity : ComponentActivity() {
                                 slug = entry.arguments?.getString("slug").orEmpty(),
                                 onOpenModel = { slug -> navController.navigate("model/${android.net.Uri.encode(slug)}") },
                                 onBack = { navController.popBackStack() },
+                                compareSelection = settings.compareModels,
+                                onToggleCompare = ::toggleCompare,
+                                onOpenCompare = ::openCompare,
                             )
                         }
                         composable("favorites") {

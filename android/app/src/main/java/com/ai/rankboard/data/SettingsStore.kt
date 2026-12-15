@@ -125,6 +125,8 @@ class SettingsStore(private val context: Context) {
         )
     }
 
+    fun hasCompareModelSelection(): Boolean = prefs.contains(KEY_COMPARE_MODELS)
+
     fun setCompareModels(slugs: List<String>) {
         prefs.edit().putString(KEY_COMPARE_MODELS, slugs.joinToString(",")).apply()
         _settings.value = _settings.value.copy(compareModels = slugs)

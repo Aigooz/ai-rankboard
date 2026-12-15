@@ -1,1 +1,3 @@
 -keep class com.ai.rankboard.data.** { *; }
+-keep class com.ai.rankboard.ui.chronicle.ModelDirectory { *; }
+-keep class com.ai.rankboard.ui.chronicle.DirectoryModel { *; }

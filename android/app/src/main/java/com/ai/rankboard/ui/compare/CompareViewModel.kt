@@ -15,6 +15,9 @@ import com.ai.rankboard.data.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -49,23 +52,24 @@ class CompareViewModel(
             repository.modelOptions("").forEach { detailCache[it.slug] = it }
             val favorites = favoriteDetails(repository.favoriteList())
             _state.update { it.copy(favoriteModels = favorites) }
-            val savedSelection = settingsStore.settings.value.compareModels
-                .filter { it in detailCache }
-                .take(MAX_MODELS)
-            val initialSelection = savedSelection.ifEmpty { favorites.take(MAX_MODELS).map { it.slug } }
+            if (!settingsStore.hasCompareModelSelection() && favorites.isNotEmpty()) {
+                settingsStore.setCompareModels(favorites.take(MAX_MODELS).map { it.slug })
+            }
             _state.update {
                 it.copy(
                     boards = boards,
                     selectedDimension = "overall",
                     selectedBoardSlug = boards.firstOrNull { board -> board.slug == "overall" }?.slug
                         ?: boards.firstOrNull()?.slug.orEmpty(),
-                    selectedSlugs = initialSelection,
                     pickerTab = if (favorites.isEmpty()) PickerTab.Vendors else PickerTab.Favorites,
                     candidates = pickerCandidates(""),
-                    loading = initialSelection.isNotEmpty(),
                 )
             }
-            loadModels(initialSelection)
+            settingsStore.settings.map { it.compareModels }.distinctUntilChanged().collectLatest { saved ->
+                val selection = saved.distinct().take(MAX_MODELS)
+                _state.update { it.copy(selectedSlugs = selection, models = emptyList(), loading = selection.isNotEmpty()) }
+                loadModels(selection)
+            }
         }
         // 收藏列表保持实时：在其他页面点亮/取消星标后，选择器的收藏分组立即同步。
         viewModelScope.launch {
@@ -88,7 +92,7 @@ class CompareViewModel(
     }
 
     fun toggleSelection(slug: String) {
-        val current = _state.value.selectedSlugs
+        val current = settingsStore.settings.value.compareModels
         val next = when {
             slug in current -> current - slug
             current.size >= MAX_MODELS -> current
@@ -96,8 +100,6 @@ class CompareViewModel(
         }
         if (next == current) return
         settingsStore.setCompareModels(next)
-        _state.update { it.copy(selectedSlugs = next, loading = true) }
-        viewModelScope.launch { loadModels(next) }
     }
 
     fun toggleFavorite(model: ModelDetailDto) {

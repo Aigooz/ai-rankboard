@@ -11,7 +11,7 @@
 
 | 平台 | 入口与要求 |
 | --- | --- |
-| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；当前版本 **0.23.0** |
+| Android | [正式 APK](https://github.com/Aigooz/ai-rankboard/releases/latest/download/app-release.apk)，Android 8.0+；版本见 [Releases](https://github.com/Aigooz/ai-rankboard/releases/latest) |
 | 网页 | [GitHub Pages](https://aigooz.github.io/ai-rankboard/)，现代浏览器直接使用 |
 | iOS | 提供 [源码](ios/) 和 [构建工作流](https://github.com/Aigooz/ai-rankboard/actions/workflows/ios.yml)，iOS 17+；产物未签名，不是可直接安装的正式版 |
 
@@ -64,6 +64,10 @@ GitHub Release 下载不畅时，可使用更新清单中的镜像地址；网�
 完整历史见 [CHANGELOG](CHANGELOG.md)。
 
 ## 功能与平台
+
+Android 的「纪年」从 2024 年起按月浏览模型，可按年份、来源筛选，或搜索模型与供应商。榜单档案展示各版本评测、排名和采集日期，保留日期待核实的记录。随包 Models.dev 目录提供平台模型及以美元计的输入、输出报价。同一模型可有多个供应商条目，报价日期表示采集时间。旧榜单仅保留已存的历史记录，每榜最多 12 期、每期最多 100 条。新采集也保存当期可用报价。
+
+维护目录数据可运行 `node scripts/refresh_chronicle_catalog.mjs`。目录来源见 [Models.dev](https://models.dev/)，许可随 Android 安装包提供。
 
 | 功能 | Android | 网页 |
 | --- | --- | --- |
