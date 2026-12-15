@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -54,19 +53,21 @@ import java.util.Locale
 fun ChronicleScreen(onOpenModel: (String) -> Unit) {
     val app = LocalContext.current.applicationContext as RankboardApp
     val snapshot by app.snapshotStore.snapshotFlow.collectAsState()
-    val directory by produceState<ModelDirectory?>(null, app) {
-        val loaded = withContext(Dispatchers.IO) {
+    var directory by remember(app) { mutableStateOf<ModelDirectory?>(null) }
+    LaunchedEffect(app) {
+        directory = withContext(Dispatchers.IO) {
             runCatching {
                 app.assets.open("chronicle-models-dev.json").bufferedReader().use {
                     Gson().fromJson(it, ModelDirectory::class.java)
                 }
             }.getOrNull()
         }
-        this.value = loaded
     }
-    val records by produceState<List<ChronicleRecord>?>(null, snapshot, directory) {
-        val indexed = withContext(Dispatchers.Default) { buildChronicle(snapshot, directory) }
-        this.value = indexed
+    var records by remember { mutableStateOf<List<ChronicleRecord>?>(null) }
+    LaunchedEffect(snapshot, directory) {
+        val currentSnapshot = snapshot
+        val currentDirectory = directory
+        records = withContext(Dispatchers.Default) { buildChronicle(currentSnapshot, currentDirectory) }
     }
     var query by rememberSaveable { mutableStateOf("") }
     var period by rememberSaveable { mutableStateOf(ALL_YEARS) }
