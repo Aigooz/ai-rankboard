@@ -34,6 +34,7 @@ data class SelectUiState(
     val latest: List<EntryDto> = emptyList(),
     val snapshotDate: String = "",
     val error: String = "",
+    val taskEntries: Map<String, List<EntryDto>> = emptyMap(),
 )
 
 class SelectViewModel(
@@ -118,6 +119,7 @@ class SelectViewModel(
             _state.update {
                 it.copy(
                     loading = false,
+                    taskEntries = entriesBySlug + ("overall" to response.entries),
                     tierPicks = cheapestByTier(response.entries),
                     valuePicks = valueResult.models,
                     valueIsSourceBoard = valueResult.isSourceBoard,

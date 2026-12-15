@@ -84,7 +84,7 @@ fun CompareScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             com.ai.rankboard.ui.common.MobilePageHeader(
-                eyebrow = "COMPARE / 对比",
+                eyebrow = "",
                 title = "模型对比",
                 subtitle = "${state.selectedSlugs.size}/${CompareViewModel.MAX_MODELS} 已选 · 同一榜单内比能力与价格",
                 onBack = onBack.takeUnless { isRoot },

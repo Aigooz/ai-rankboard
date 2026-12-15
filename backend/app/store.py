@@ -181,6 +181,9 @@ def save_board_data(
                 "rank": row["rank"],
                 "score": row["score"],
             }
+            if row.get("price_in") is not None or row.get("price_out") is not None:
+                entry.update(price_in=row.get("price_in"), price_out=row.get("price_out"),
+                             currency=row.get("currency", "CNY"))
             change = row.get("weekly_change") or weekly_changes.get(row["slug"])
             if change is not None:
                 entry["weekly_change"] = change

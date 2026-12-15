@@ -82,7 +82,7 @@ internal fun CompareTableCard(
             MetricRow("得分", models.indices.map { index ->
                 val score = boardScores[index]
                 CompareCell(
-                    text = score?.score?.let(::formatScore) ?: "—",
+                    text = score?.score?.let(::formatScore) ?: if (score == null) "未上榜" else "暂无分数",
                     color = scoreColor(score?.score, score?.scoreMin, score?.scoreMax),
                     mono = true,
                     best = index == bestScoreIndex(boardScores.map { it?.score }),
@@ -220,7 +220,8 @@ private fun BoardScoreRow(board: BoardDto, models: List<ModelDetailResponse>) {
                         text = when {
                             score?.score != null -> formatScore(score.score)
                             rankOnly -> "#${score!!.rank}"
-                            else -> "—"
+                            score == null -> "未上榜"
+                            else -> "暂无分数"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
