@@ -283,8 +283,8 @@ fun SettingsScreen(
                         onCheckedChange = app.settingsStore::setCompactList,
                     )
                     SwitchRow(
-                        title = "榜单速览",
-                        subtitle = "在列表顶部显示前三名和数据状态",
+                        title = "模型总览",
+                        subtitle = "首页显示最新模型和模型探索入口",
                         checked = settings.showOverview,
                         onCheckedChange = app.settingsStore::setShowOverview,
                     )

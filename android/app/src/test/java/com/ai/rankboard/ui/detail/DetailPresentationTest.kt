@@ -67,6 +67,25 @@ class DetailPresentationTest {
         )
         assertEquals("来源指标", metricLabel(score))
     }
+
+    @Test fun apiPriceRowsAreExcludedFromCapabilityScores() {
+        val price = ScoreDto(
+            boardSlug = "models.dev",
+            boardName = "Vendor API 目录价格",
+            dimension = "pricing",
+            scoreType = "api_price",
+            rank = 0,
+            priceIn = 0.5,
+            priceOut = 1.0,
+            currency = "USD",
+        )
+        val capability = ScoreDto("overall", "Overall", "overall", "index", 1, score = 80.0)
+
+        assertEquals(listOf(capability), abilityScores(listOf(price, capability)))
+        assertEquals(emptyList<ScoreDto>(), abilityScores(listOf(price)))
+        assertEquals(price, representativePricedScore(listOf(price)))
+    }
+
     @Test fun bundledMetadataOnlyModelsRemainNavigable() {
         val path = java.io.File("src/main/assets/leaderboards.json").takeIf { it.isFile }
             ?: java.io.File("app/src/main/assets/leaderboards.json")

@@ -78,7 +78,7 @@ private fun TrendHero(state: TrendUiState) {
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MobileEyebrow("SIGNAL DESK", color = MaterialTheme.colorScheme.primary)
+                MobileEyebrow("情报台", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.weight(1f))
                 Text(
                     "采集 ${state.generatedAt.orEmpty().take(10).ifBlank { "待同步" }}",

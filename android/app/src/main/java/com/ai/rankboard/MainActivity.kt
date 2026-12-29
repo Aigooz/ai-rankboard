@@ -10,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.GridView
@@ -41,7 +40,7 @@ import androidx.navigation.compose.rememberNavController
 import com.ai.rankboard.ui.about.AboutScreen
 import com.ai.rankboard.ui.compare.CompareScreen
 import com.ai.rankboard.ui.compare.CompareViewModel
-import com.ai.rankboard.ui.chronicle.ChronicleScreen
+import com.ai.rankboard.ui.chronicle.ChronicleExplorerScreen
 import com.ai.rankboard.ui.detail.DetailScreen
 import com.ai.rankboard.ui.favorites.FavoritesScreen
 import com.ai.rankboard.ui.home.HomeScreen
@@ -64,9 +63,8 @@ import kotlinx.coroutines.launch
 
 private val TOP_LEVEL_DESTINATIONS = listOf(
     RankboardBottomTab("home", "榜单", Icons.Filled.BarChart),
-    RankboardBottomTab("chronicle", "纪年", Icons.Filled.History),
+    RankboardBottomTab("chronicle", "模型", Icons.Filled.History),
     RankboardBottomTab("select", "选型", Icons.Filled.Tune),
-    RankboardBottomTab("compare", "对比", Icons.AutoMirrored.Filled.CompareArrows),
     RankboardBottomTab("more", "工具", Icons.Filled.GridView),
 )
 
@@ -107,6 +105,7 @@ class MainActivity : ComponentActivity() {
             val navController = rememberNavController()
             val backStackEntry by navController.currentBackStackEntryAsState()
             val currentRoute = backStackEntry?.destination?.route
+            val selectedTopRoute = if (currentRoute?.startsWith("chronicle/") == true) "chronicle" else currentRoute
             val context = LocalContext.current
             val pendingUpdate by app.appUpdateMonitor.pendingUpdate.collectAsState()
             var updateInstalling by remember { mutableStateOf(false) }
@@ -179,9 +178,9 @@ class MainActivity : ComponentActivity() {
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = { SnackbarHost(snackbar) },
                     bottomBar = {
-                        if (TOP_LEVEL_DESTINATIONS.any { it.route == currentRoute }) {
+                        if (TOP_LEVEL_DESTINATIONS.any { it.route == selectedTopRoute }) {
                             RankboardBottomBar(
-                                currentRoute = currentRoute,
+                                currentRoute = selectedTopRoute,
                                 tabs = TOP_LEVEL_DESTINATIONS,
                                 onNavigate = { route ->
                                     navController.navigate(route) {
@@ -204,11 +203,13 @@ class MainActivity : ComponentActivity() {
                         composable("home") {
                             HomeScreen(
                                 onOpenModel = ::openModel,
-                                onOpenCompare = ::openCompare,
-                                compareSelection = settings.compareModels,
-                                onToggleCompare = ::toggleCompare,
                                 onOpenFavorites = {
                                     navController.navigate("favorites") {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenModelHistory = {
+                                    navController.navigate("chronicle/$it") {
                                         launchSingleTop = true
                                     }
                                 },
@@ -218,7 +219,11 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         composable("chronicle") {
-                            ChronicleScreen(onOpenModel = ::openModel)
+                            ChronicleExplorerScreen(onOpenModel = ::openModel)
+                        }
+                        composable("chronicle/{mode}") { entry ->
+                            val mode = entry.arguments?.getString("mode").orEmpty()
+                            ChronicleExplorerScreen(onOpenModel = ::openModel, initialMode = mode)
                         }
                         composable("more") {
                             MoreScreen(
@@ -260,8 +265,8 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("compare") {
                             CompareScreen(
-                                onBack = {},
-                                isRoot = true,
+                                onBack = { navController.popBackStack() },
+                                isRoot = false,
                                 onOpenModel = { slug -> navController.navigate("model/$slug") },
                             )
                         }

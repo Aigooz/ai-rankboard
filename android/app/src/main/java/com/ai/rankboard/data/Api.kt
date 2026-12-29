@@ -29,6 +29,21 @@ data class Snapshot(
     val benchmarkReferences: Map<String, BenchmarkReferenceDto>? = null,
 )
 
+data class ModelDirectory(
+    val observedAt: String = "",
+    val models: List<DirectoryModel> = emptyList(),
+)
+
+data class DirectoryModel(
+    val id: String,
+    val provider: String,
+    val providerName: String,
+    val name: String,
+    val date: String? = null,
+    val input: Double? = null,
+    val output: Double? = null,
+)
+
 data class BenchmarkReferenceDto(
     val id: String? = null, val name: String? = null, val publisher: String? = null,
     val description: String? = null, val sourceUrl: String? = null, val datasetUrl: String? = null,

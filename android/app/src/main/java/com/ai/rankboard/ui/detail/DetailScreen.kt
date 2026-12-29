@@ -594,7 +594,7 @@ private fun ModelProfileCard(
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         MobileEyebrow(
-                            "PRIMARY SCORE",
+                            "主评分",
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f),
                         )

@@ -7,6 +7,8 @@ import com.ai.rankboard.data.LeaderboardRepository
 import com.ai.rankboard.data.LocalSnapshotDataSource
 import com.ai.rankboard.data.SettingsStore
 import com.ai.rankboard.data.SnapshotStore
+import com.ai.rankboard.data.ModelDirectoryStore
+import com.ai.rankboard.data.ModelDirectoryCatalogStore
 import com.ai.rankboard.data.AppUpdateWorker
 import com.ai.rankboard.BuildConfig
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +23,8 @@ class RankboardApp : Application() {
     val snapshotStore by lazy { SnapshotStore(this) }
     val settingsStore by lazy { SettingsStore(this) }
     val appUpdateMonitor by lazy { AppUpdateMonitor(this) }
+    val modelDirectoryStore by lazy { ModelDirectoryStore(this) }
+    val modelDirectoryCatalogStore by lazy { ModelDirectoryCatalogStore(this) }
 
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

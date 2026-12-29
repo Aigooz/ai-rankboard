@@ -64,7 +64,7 @@ fun SourceCoverageCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    MobileEyebrow("MULTI-SOURCE")
+                    MobileEyebrow("多来源")
                     Text(
                         "$benchmarkCount 个评测来源 · $boardCount 张榜",
                         style = MaterialTheme.typography.titleSmall,

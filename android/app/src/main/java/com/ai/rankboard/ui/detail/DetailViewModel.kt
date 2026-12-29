@@ -6,8 +6,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ai.rankboard.RankboardApp
+import com.ai.rankboard.data.BoardDto
+import com.ai.rankboard.data.BoardMetricDto
+import com.ai.rankboard.data.ModelDirectoryCatalogEntity
+import com.ai.rankboard.data.ModelDirectoryCatalogStore
 import com.ai.rankboard.data.ModelDetailDto
 import com.ai.rankboard.data.ScoreDto
+import com.ai.rankboard.data.SnapshotSourceDto
 import com.ai.rankboard.data.LeaderboardRepository
 import com.ai.rankboard.data.mergeFavoriteSlugs
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +36,7 @@ data class DetailUiState(
 class DetailViewModel(
     private val repository: LeaderboardRepository,
     val slug: String,
+    private val modelDirectoryCatalogStore: ModelDirectoryCatalogStore? = null,
 ) : ViewModel() {
 
     // 本地记录尚未写回数据库的切换结果，星标状态先行更新，避免快速连点时读到滞后数据。
@@ -52,7 +58,9 @@ class DetailViewModel(
     fun load() {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, failed = false) }
-            val detail = repository.modelDetail(slug)
+            val detail = repository.modelDetail(slug) ?: modelDirectoryCatalogStore
+                ?.findBySlug(slug)
+                ?.asModelDirectoryDetail()
             val related = detail?.model?.let { repository.vendorModels(it) }.orEmpty()
             _state.update {
                 it.copy(
@@ -86,9 +94,47 @@ class DetailViewModel(
         }
     }
 
+    private fun ModelDirectoryCatalogEntity.asModelDirectoryDetail(): com.ai.rankboard.data.ModelDetailResponse {
+        val model = ModelDetailDto(
+            slug = slug,
+            displayName = name,
+            vendor = vendorLabel,
+            sourceUrl = "https://models.dev/",
+            releaseDate = date,
+            catalogSource = "models.dev",
+        )
+        val hasPrice = input != null || output != null
+        val scores = if (hasPrice) listOf(
+            ScoreDto(
+                boardSlug = "models.dev",
+                boardName = "$providerName API 目录价格",
+                dimension = "pricing",
+                scoreType = "api_price",
+                rank = 0,
+                priceIn = input,
+                priceOut = output,
+                currency = "USD",
+                fetchedAt = "",
+                board = BoardDto(
+                    slug = "models.dev",
+                    name = "$providerName API 目录价格",
+                    dimension = "pricing",
+                    sourceId = "models.dev",
+                    metric = BoardMetricDto(name = "目录价格", unit = "USD / 百万 tokens"),
+                    source = SnapshotSourceDto(
+                        id = "models.dev",
+                        name = "Models.dev",
+                        url = "https://models.dev/",
+                    ),
+                ),
+            ),
+        ) else emptyList()
+        return com.ai.rankboard.data.ModelDetailResponse(model, scores)
+    }
+
     companion object {
         fun factory(app: RankboardApp, slug: String): ViewModelProvider.Factory = viewModelFactory {
-            initializer { DetailViewModel(app.repository, slug) }
+            initializer { DetailViewModel(app.repository, slug, app.modelDirectoryCatalogStore) }
         }
     }
 }

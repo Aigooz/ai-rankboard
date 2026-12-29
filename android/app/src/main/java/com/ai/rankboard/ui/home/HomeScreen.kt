@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,7 +30,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -71,20 +73,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ai.rankboard.RankboardApp
 import com.ai.rankboard.data.EntryDto
 import com.ai.rankboard.data.ModelRegion
+import com.ai.rankboard.ui.chronicle.ChronicleDirectorySummary
 import com.ai.rankboard.data.Periods
 import com.ai.rankboard.ui.common.AppCard
 import com.ai.rankboard.ui.common.AppWordmark
 import com.ai.rankboard.ui.common.HeaderIconAction
-import com.ai.rankboard.ui.common.InlineIconAction
-import com.ai.rankboard.ui.common.MetricTile
 import com.ai.rankboard.ui.common.MobileEyebrow
-import com.ai.rankboard.ui.common.MobileStatPill
 import com.ai.rankboard.ui.common.RankBadge
-import com.ai.rankboard.ui.common.ScoreBar
 import com.ai.rankboard.ui.common.SearchField
 import com.ai.rankboard.ui.common.SectionHeader
 import com.ai.rankboard.ui.common.SourceBadge
 import com.ai.rankboard.ui.common.SourceCoverageCard
+import com.ai.rankboard.ui.common.ScoreBar
 import com.ai.rankboard.ui.common.VendorIcon
 import com.ai.rankboard.ui.common.openUrl
 import com.ai.rankboard.ui.common.scoreColor
@@ -101,10 +101,8 @@ private val SORT_OPTIONS = listOf(
 @Composable
 fun HomeScreen(
     onOpenModel: (String) -> Unit,
-    onOpenCompare: () -> Unit,
     onOpenFavorites: () -> Unit,
-    compareSelection: List<String> = emptyList(),
-    onToggleCompare: (String) -> Unit = {},
+    onOpenModelHistory: (String) -> Unit,
     defaultTab: String = "overall",
     compactList: Boolean = false,
     showOverview: Boolean = true,
@@ -116,8 +114,32 @@ fun HomeScreen(
     ),
 ) {
     val state by vm.state.collectAsState()
+    val app = LocalContext.current.applicationContext as RankboardApp
+    val snapshot by app.snapshotStore.snapshotFlow.collectAsState()
+    var directorySummary by remember(app) { mutableStateOf<ChronicleDirectorySummary?>(null) }
+    var directorySummaryLoading by remember(app) { mutableStateOf(true) }
+    LaunchedEffect(app, snapshot.revision, snapshot.generatedAt, snapshot.models.size, snapshot.entriesByBoard.values.sumOf { it.size }) {
+        directorySummaryLoading = true
+        directorySummary = runCatching {
+            app.modelDirectoryCatalogStore.syncRankedArchive(snapshot)
+        }.getOrNull()?.let { summary ->
+            ChronicleDirectorySummary(
+                totalEntries = summary.totalEntries,
+                mergedModels = summary.mergedModels,
+                datedModels = summary.datedModels,
+                vendorCount = summary.vendorCount,
+                familyCount = summary.familyCount,
+                familyModelCount = summary.familyModelCount,
+                domesticCount = summary.domesticCount,
+                internationalCount = summary.internationalCount,
+                unknownRegionCount = summary.unknownRegionCount,
+            )
+        }
+        directorySummaryLoading = false
+    }
     var filterSheetOpen by rememberSaveable { mutableStateOf(false) }
     var showSources by rememberSaveable { mutableStateOf(false) }
+    var browseAll by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -143,15 +165,6 @@ fun HomeScreen(
                         contentDescription = "打开我的收藏",
                         onClick = onOpenFavorites,
                     )
-                }
-            }
-        },
-        bottomBar = {
-            if (compareSelection.isNotEmpty()) {
-                Surface(tonalElevation = 2.dp) {
-                    TextButton(onClick = onOpenCompare, modifier = Modifier.fillMaxWidth()) {
-                        Text("已选 ${compareSelection.size} 个 · 查看对比")
-                    }
                 }
             }
         },
@@ -182,6 +195,13 @@ fun HomeScreen(
 
             val activeBoard = state.allBoardsForTab.firstOrNull { it.slug == state.selectedBoard }
                 ?: state.boardsForTab.firstOrNull { it.slug == state.selectedBoard }
+            val hasSearchOrFilters = state.query.isNotBlank() ||
+                state.vendorFilter.isNotEmpty() ||
+                state.licenseFilter.isNotEmpty() ||
+                state.regionFilter != ModelRegion.ALL
+            // The leaderboard is the reason people open this app, so always
+            // render the ranked list instead of burying it behind an overview.
+            val showRankingList = true
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
@@ -211,18 +231,50 @@ fun HomeScreen(
                     )
                 }
                 item(key = "board-summary") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = activeBoard?.name.orEmpty(),
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { filterSheetOpen = true }) { Text("切换榜单") }
-                        TextButton(onClick = { showSources = !showSources }) {
-                            Text(if (showSources) "收起详情" else "榜单详情")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeBoard?.name.orEmpty().ifBlank { "综合能力" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    activeBoard?.sourceId?.takeIf { it.isNotBlank() }?.let {
+                                        append(sourceVisual(it).label)
+                                        append(" · ")
+                                    }
+                                    append("快照 ")
+                                    append(
+                                        state.snapshotInfo?.generatedAt?.take(10).orEmpty()
+                                            .ifBlank { "未获取" }
+                                    )
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                        TextButton(onClick = { filterSheetOpen = true }) { Text("切换") }
+                        TextButton(onClick = { showSources = !showSources }) {
+                            Text(if (showSources) "收起" else "详情")
+                        }
+                    }
+                }
+                if (state.recentModels.isNotEmpty() && !browseAll && !hasSearchOrFilters) {
+                    item(key = "latest-models") {
+                        LatestModelsSection(
+                            entries = state.recentModels,
+                            onOpenModel = onOpenModel,
+                        )
                     }
                 }
                 if (showSources) item(key = "board-spotlight") {
@@ -265,40 +317,31 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (state.entries.isNotEmpty() && showOverview && showSources) {
-                    item(key = "leaderboard-overview") {
-                        LeaderboardOverview(
-                            state = state,
-                            onOpenModel = onOpenModel,
-                            scoreMin = state.scoreMin,
-                            scoreMax = state.scoreMax,
-                        )
-                    }
-                }
-                if (state.entries.isNotEmpty()) {
+                if (state.entries.isNotEmpty() && showRankingList) {
                     item(key = "ranking-header") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 2.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.Bottom,
+                                .padding(horizontal = 2.dp)
+                                .padding(top = 8.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = "完整榜单",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Black,
+                                    text = if (hasSearchOrFilters) "筛选结果" else "完整榜单",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                             Text(
-                                text = "${state.total} 个模型",
+                                text = loadedProgressLabel(state.entries.size, state.total),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
-                if (state.entries.isEmpty() && !state.loading) {
+                if (state.entries.isEmpty() && !state.loading && showRankingList) {
                     item(key = "empty-results") {
                         EmptyDiscovery(
                             message = when {
@@ -317,18 +360,18 @@ fun HomeScreen(
                         )
                     }
                 }
-                items(state.entries, key = { it.slug }) { entry ->
-                    ModelRow(
-                        entry = entry,
-                        scoreMin = state.scoreMin,
-                        scoreMax = state.scoreMax,
-                        compact = compactList,
-                        onClick = { onOpenModel(entry.slug) },
-                        inCompare = entry.slug in compareSelection,
-                        onToggleCompare = { onToggleCompare(entry.slug) },
-                    )
+                if (showRankingList) {
+                    items(state.entries, key = { it.slug }) { entry ->
+                        ModelRow(
+                            entry = entry,
+                            scoreMin = state.scoreMin,
+                            scoreMax = state.scoreMax,
+                            compact = compactList,
+                            onClick = { onOpenModel(entry.slug) },
+                        )
+                    }
                 }
-                item(key = "list-footer") {
+                if (state.entries.isNotEmpty() && showRankingList) item(key = "list-footer") {
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -344,22 +387,11 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
-                            state.entries.size < state.total -> {
-                                LaunchedEffect(
-                                    state.entries.size,
-                                    state.selectedBoard,
-                                    state.query,
-                                    state.sort,
-                                    state.regionFilter,
-                                    state.vendorFilter,
-                                    state.licenseFilter,
-                                    state.total,
-                                ) {
-                                    vm.loadMore()
-                                }
+                            state.entries.size < state.total -> TextButton(onClick = vm::loadMore) {
+                                Text("继续加载")
                             }
                             state.entries.isNotEmpty() -> Text(
-                                "已加载全部 ${state.total} 个模型",
+                                "已显示全部 ${state.total} 个模型",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -406,16 +438,11 @@ private fun DimensionRail(
             items(HOME_TABS, key = { it.dimension }) { tab ->
                 val active = selected == tab.dimension
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(999.dp),
                     color = if (active) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                    else Color.Transparent,
                     contentColor = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
-                    ),
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .selectable(
@@ -432,8 +459,8 @@ private fun DimensionRail(
                     ) {
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -1047,180 +1074,216 @@ private fun QuickChip(
 }
 
 @Composable
-private fun LeaderboardOverview(
-    state: HomeUiState,
+private fun LatestModelsSection(
+    entries: List<EntryDto>,
     onOpenModel: (String) -> Unit,
-    scoreMin: Double?,
-    scoreMax: Double?,
 ) {
-    val topModels = state.entries.take(3)
-    AppCard(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SectionHeader(
-                title = "TOP 3",
-                trailing = {
-                    Text(
-                        text = if (state.offline) "离线快照" else "当前榜单前三",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.offline) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-            )
-            if (topModels.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    topModels.forEach { entry ->
-                        TopModelCard(
-                            entry = entry,
-                            onClick = { onOpenModel(entry.slug) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            scoreMin = scoreMin,
-                            scoreMax = scoreMax,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentModelChip(entry: EntryDto, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick),
-    ) {
+    val visible = entries.take(10)
+    val scoreMin = visible.mapNotNull { it.score }.minOrNull()
+    val scoreMax = visible.mapNotNull { it.score }.maxOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 9.dp),
-        ) {
-            VendorIcon(vendor = entry.vendor, size = 20.dp)
-            Column {
-                Text(
-                    text = parseModelStrength(entry.displayName).first,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 132.dp),
-                )
-                Text(
-                    text = listOfNotNull(
-                        releaseDateLabel(entry.releaseDate),
-                        entry.score?.let { String.format(Locale.US, "%.1f", it) },
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopModelCard(
-    entry: EntryDto,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    scoreMin: Double?,
-    scoreMax: Double?,
-) {
-    val display = parseModelStrength(entry.displayName)
-    val accent = when (entry.rank) {
-        1 -> Color(0xFFB7791F)
-        2 -> Color(0xFF62758A)
-        3 -> Color(0xFF9A6546)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val isFirst = entry.rank == 1
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (isFirst) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isFirst) MaterialTheme.colorScheme.secondary.copy(alpha = 0.34f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
-        ),
-        modifier = modifier
-            .fillMaxHeight()
-            .clickable(role = Role.Button, onClick = onClick),
-    ) {
-        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "最新模型",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Text(
-                text = overviewRankLabel(entry.rank),
+                text = "近 30 天 · ${visible.size} 个",
                 style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                color = accent,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            VendorIcon(vendor = entry.vendor, size = 26.dp)
-            Text(
-                text = display.first,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 3,
-                minLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-            display.second?.let { strength ->
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                ) {
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 2.dp),
+        ) {
+            items(visible, key = { "recent-${it.slug}" }) { entry ->
+                LatestModelCard(
+                    entry = entry,
+                    scoreMin = scoreMin,
+                    scoreMax = scoreMax,
+                    onClick = { onOpenModel(entry.slug) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatestModelCard(
+    entry: EntryDto,
+    scoreMin: Double?,
+    scoreMax: Double?,
+    onClick: () -> Unit,
+) {
+    val (modelName, strength) = parseModelStrength(stripVendorPrefix(entry.displayName, entry.vendor))
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        ),
+        modifier = Modifier
+            .width(212.dp)
+            .height(90.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                VendorIcon(vendor = entry.vendor, size = 24.dp)
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        strength,
+                        text = modelName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            entry.vendor,
+                            strength,
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+            Spacer(Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = releaseDateLabel(entry.releaseDate),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = entry.score?.let { String.format(Locale.US, "%.1f", it) } ?: "暂无评分",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = scoreColor(entry.score, scoreMin, scoreMax),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelOverviewPanel(
+    state: HomeUiState,
+    directorySummary: ChronicleDirectorySummary?,
+    directorySummaryLoading: Boolean,
+    onOpenModelHistory: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                MobileEyebrow("模型目录")
+                Text("模型总览", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+            }
             Text(
-                text = releaseDateLabel(entry.releaseDate),
+                text = directorySummary?.let {
+                    "${String.format(Locale.ROOT, "%,d", it.totalEntries)} 条记录 · " +
+                        "${String.format(Locale.ROOT, "%,d", it.mergedModels)} 个归并模型"
+                } ?: if (directorySummaryLoading) "正在统计目录…" else "目录数据暂不可用",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            ModelOverviewEntry(
+                title = "时间线",
+                subtitle = directorySummary?.let { "${String.format(Locale.ROOT, "%,d", it.datedModels)} 条有日期" } ?: "正在统计…",
+                icon = Icons.Filled.History,
+                onClick = { onOpenModelHistory("timeline") },
+                modifier = Modifier.weight(1f),
+            )
+            ModelOverviewEntry(
+                title = "厂商 / 系列",
+                subtitle = directorySummary?.let {
+                    "${it.vendorCount} 家厂商\n${it.familyCount} 个系列"
+                } ?: "正在统计…",
+                icon = Icons.Filled.Business,
+                onClick = { onOpenModelHistory("vendors") },
+                modifier = Modifier.weight(1f),
+            )
+            ModelOverviewEntry(
+                title = "国内 / 国外",
+                subtitle = directorySummary?.let {
+                    "国内 ${String.format(Locale.ROOT, "%,d", it.domesticCount)}\n" +
+                        "国外 ${String.format(Locale.ROOT, "%,d", it.internationalCount)}"
+                } ?: "正在统计…",
+                icon = Icons.Filled.Public,
+                onClick = { onOpenModelHistory("regions") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelOverviewEntry(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .heightIn(min = 96.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = entry.score?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                style = MaterialTheme.typography.titleSmall,
-                fontFamily = FontFamily.Monospace,
-                color = scoreColor(entry.score, scoreMin, scoreMax),
-            )
-            ScoreBar(
-                score = entry.score,
-                minScore = scoreMin,
-                maxScore = scoreMax,
-                modifier = Modifier.fillMaxWidth(),
-                height = 4.dp,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1456,27 +1519,31 @@ private fun ModelRow(
     scoreMax: Double?,
     onClick: () -> Unit,
     compact: Boolean = false,
-    inCompare: Boolean = false,
-    onToggleCompare: (() -> Unit)? = null,
 ) {
+    val isTop = entry.rank in 1..3
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (isTop) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
+                    else Color.Transparent
+                )
                 .clickable(onClick = onClick)
                 .padding(
-                    horizontal = if (compact) 10.dp else 12.dp,
-                    vertical = if (compact) 8.dp else 11.dp,
+                    horizontal = if (compact) 8.dp else 10.dp,
+                    vertical = if (compact) 8.dp else 10.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             RankBadge(
                 rank = entry.rank,
                 width = if (compact) 30.dp else 34.dp,
             )
-            VendorIcon(vendor = entry.vendor, size = if (compact) 23.dp else 26.dp)
-            val (modelName, strength) = parseModelStrength(entry.displayName)
+            VendorIcon(vendor = entry.vendor, size = if (compact) 24.dp else 28.dp)
+            val (modelName, strength) = parseModelStrength(stripVendorPrefix(entry.displayName, entry.vendor))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = modelName,
@@ -1488,8 +1555,9 @@ private fun ModelRow(
                 Text(
                     text = listOfNotNull(
                         entry.vendor,
+                        strength,
                         entry.paramsB?.let { "${formatParams(it)}B" },
-                        releaseDateLabel(entry.releaseDate).takeIf { it != "日期待核实" },
+                        releaseDateLabel(entry.releaseDate).takeIf { it != "发布日期待核实" },
                     ).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1497,31 +1565,31 @@ private fun ModelRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 Text(
-                    text = entry.score?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                    text = entry.score?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
                     style = if (compact) {
                         MaterialTheme.typography.titleSmall
                     } else {
                         MaterialTheme.typography.titleMedium
                     },
-                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
                     color = scoreColor(entry.score, scoreMin, scoreMax),
+                    maxLines = 1,
                 )
-                strength?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
+                ScoreBar(
+                    score = entry.score,
+                    minScore = scoreMin,
+                    maxScore = scoreMax,
+                    height = 3.dp,
+                    modifier = Modifier.width(54.dp),
+                )
             }
-            if (onToggleCompare != null) InlineIconAction(
-                icon = Icons.AutoMirrored.Filled.CompareArrows,
-                contentDescription = if (inCompare) "移出对比 ${entry.displayName}" else "加入对比 ${entry.displayName}",
-                onClick = onToggleCompare,
-                tint = if (inCompare) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     }
 }
 

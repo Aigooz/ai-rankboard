@@ -135,7 +135,7 @@ internal fun usageScoreValue(score: ScoreDto): String {
 }
 
 internal fun abilityScores(scores: List<ScoreDto>): List<ScoreDto> = scores
-    .filterNot(::usageScore)
+    .filterNot { usageScore(it) || it.scoreType == "api_price" }
     .sortedWith(
         compareBy<ScoreDto>(
             { detailDimensionOrder(it.dimension) },

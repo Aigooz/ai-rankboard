@@ -6,13 +6,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 
-private val LightLowScore = Color(0xFFC43D57)
-private val LightMidScore = Color(0xFFA96000)
-private val LightHighScore = Color(0xFF007F6B)
+// Single-hue indigo intensity: low scores read as muted slate-indigo, high
+// scores as a bright indigo. Keeps leaderboard data calm and on-brand instead
+// of scattering red/amber/blue across every value.
+private val LightLowScore = Color(0xFF8A92C4)
+private val LightHighScore = Color(0xFF3B49B8)
 
-private val DarkLowScore = Color(0xFFFF8297)
-private val DarkMidScore = Color(0xFFFFC857)
-private val DarkHighScore = Color(0xFF5BE8C2)
+private val DarkLowScore = Color(0xFF5A6390)
+private val DarkHighScore = Color(0xFFAEB9FF)
 
 @Composable
 fun scoreColor(
@@ -24,13 +25,8 @@ fun scoreColor(
     val ratio = normalizedScoreRatio(score, minScore, maxScore) ?: return MaterialTheme.colorScheme.onSurfaceVariant
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val low = if (dark) DarkLowScore else LightLowScore
-    val mid = if (dark) DarkMidScore else LightMidScore
     val high = if (dark) DarkHighScore else LightHighScore
-    return if (ratio < 0.5f) {
-        lerp(low, mid, ratio * 2f)
-    } else {
-        lerp(mid, high, (ratio - 0.5f) * 2f)
-    }
+    return lerp(low, high, ratio)
 }
 
 fun normalizedScoreRatio(
