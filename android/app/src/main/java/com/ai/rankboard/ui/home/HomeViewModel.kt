@@ -225,7 +225,7 @@ class HomeViewModel(
             }
             _state.update { it.copy(refreshing = true, loadMoreError = null) }
             try {
-                fetchPage(board, reset = true, requestVersion = version)
+                fetchAllPages(board, version)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -257,7 +257,7 @@ class HomeViewModel(
                     _state.update { it.copy(selectedBoard = "") }
                     loadBoardsForTab(_state.value.tab)
                 } else {
-                    fetchPage(_state.value.selectedBoard, reset = true, requestVersion = version)
+                    fetchAllPages(_state.value.selectedBoard, version)
                 }
             } finally {
                 if (version == requestVersion) {
@@ -445,6 +445,39 @@ class HomeViewModel(
             }
             return false
         }
+    }
+
+    /**
+     * Load every page of the current board so the home leaderboard always
+     * renders the full list instead of stopping at the first page. Bounded by
+     * the reported total and guarded against no-progress loops.
+     */
+    private suspend fun fetchAllPages(
+        boardSlug: String,
+        requestVersion: Long,
+    ): Boolean {
+        if (!fetchPage(boardSlug, reset = true, requestVersion = requestVersion)) return false
+        while (requestVersion == this.requestVersion &&
+            _state.value.entries.size < _state.value.total
+        ) {
+            val before = _state.value.entries.size
+            val loaded = fetchPage(boardSlug, reset = false, requestVersion = requestVersion)
+            if (!loaded) {
+                if (requestVersion == this.requestVersion) {
+                    _state.update { it.copy(loadMoreError = "加载未完成，点击重试") }
+                }
+                return false
+            }
+            if (_state.value.entries.size <= before) {
+                if (requestVersion == this.requestVersion &&
+                    _state.value.entries.size < _state.value.total
+                ) {
+                    _state.update { it.copy(loadMoreError = "加载未完成，点击重试") }
+                }
+                break
+            }
+        }
+        return true
     }
 
     private fun beginRequest(): Long {

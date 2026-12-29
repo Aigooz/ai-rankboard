@@ -308,7 +308,7 @@ private fun RoomCatalogExplorerScreen(
                     onToggleModel = { expandedSlug = if (expandedSlug == it) null else it },
                     onOpenModel = onOpenModel,
                 )
-                filter.mode == ChronicleMode.TIMELINE && filter.year == null && !filter.unknownDateOnly -> LegacyCatalogAllTimeList(groups, allTimeMonths, earliestMonth, unknownDateBucket, years.keys.sorted(), total, hasMore, loadingMore, ::loadMore, { jumpPickerOpen = true }, { year -> filter = filter.copy(year = year, month = null, unknownDateOnly = false) }, { year, month -> filter = filter.copy(year = year, month = month, unknownDateOnly = false) }, { filter = filter.copy(year = null, month = null, unknownDateOnly = true) }, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
+                filter.mode == ChronicleMode.TIMELINE && filter.year == null && !filter.unknownDateOnly -> LegacyCatalogAllTimeList(groups, allTimeMonths, earliestMonth, unknownDateBucket, total, hasMore, loadingMore, ::loadMore, { jumpPickerOpen = true }, { year, month -> filter = filter.copy(year = year, month = month, unknownDateOnly = false) }, { filter = filter.copy(year = null, month = null, unknownDateOnly = true) }, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
                 filter.mode == ChronicleMode.TIMELINE && filter.month != null -> CatalogMonthList(filter.year!!, filter.month!!, selectedMonth?.modelCount ?: total, selectedMonth?.vendorSummary.orEmpty().toMap(), groups, hasMore, loadingMore, ::loadMore, collapsedSections, { collapsedSections = collapsedSections.toggle(it) }, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
                 filter.mode == ChronicleMode.TIMELINE && filter.year != null -> MonthChooserList(selectedMonths, { filter = filter.copy(month = it) })
                 filter.mode == ChronicleMode.VENDORS && (selectedFamily != null || selectedVendor != null) -> FamilyEvolutionList(
@@ -397,13 +397,11 @@ private fun LegacyCatalogAllTimeList(
     monthStats: List<ChronicleMonthBucket>,
     earliestMonth: ChronicleMonthBucket?,
     unknownDateBucket: ChronicleMonthBucket?,
-    years: List<Int>,
     total: Int,
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
     onOpenJumpPicker: () -> Unit,
-    onSelectYear: (Int) -> Unit,
     onSelectMonth: (Int, Int) -> Unit,
     onOpenUnknownDates: () -> Unit,
     expandedModelSlug: String?,
@@ -422,7 +420,7 @@ private fun LegacyCatalogAllTimeList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 48.dp, top = 5.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 20.dp),
         ) {
             item(key = "catalog-origin") {
                 Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -461,24 +459,6 @@ private fun LegacyCatalogAllTimeList(
                 item(key = "catalog-load-more") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
                         if (loadingMore) CircularProgressIndicator(Modifier.size(26.dp)) else TextButton(onClick = onLoadMore) { Text("加载更多") }
-                    }
-                }
-            }
-        }
-        if (years.isNotEmpty()) {
-            Surface(
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
-            ) {
-                Column(Modifier.padding(vertical = 4.dp)) {
-                    years.takeLast(9).forEach { year ->
-                        Text(
-                            year.toString(),
-                            modifier = Modifier.clickable { onSelectYear(year) }.padding(horizontal = 6.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
                     }
                 }
             }

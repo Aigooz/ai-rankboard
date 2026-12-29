@@ -379,16 +379,23 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         when {
-                            state.loadingMore -> CircularProgressIndicator(Modifier.width(28.dp))
-                            state.loadMoreError != null -> TextButton(onClick = vm::loadMore) {
+                            state.loadMoreError != null -> TextButton(onClick = { vm.refresh() }) {
                                 Text(
                                     state.loadMoreError.orEmpty(),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
-                            state.entries.size < state.total -> TextButton(onClick = vm::loadMore) {
-                                Text("继续加载")
+                            state.entries.size < state.total -> Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.width(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    "正在加载全部…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                             state.entries.isNotEmpty() -> Text(
                                 "已显示全部 ${state.total} 个模型",
