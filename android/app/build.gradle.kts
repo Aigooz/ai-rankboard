@@ -4,7 +4,7 @@ import java.util.Properties
 // Bump exactly one component per release: breaking -> major, feature -> minor, fix -> patch.
 val appVersionMajor = 0
 val appVersionMinor = 24
-val appVersionPatch = 1
+val appVersionPatch = 2
 
 require(appVersionMajor in 0..2099) {
     "appVersionMajor must be between 0 and 2099 so versionCode fits in 32 bits"
