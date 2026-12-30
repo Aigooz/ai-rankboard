@@ -35,28 +35,39 @@ class ModelDirectoryCatalogStore(context: Context) {
     private val dao = database.dao()
     private val mutex = Mutex()
 
-    suspend fun ensureIndexed(): ModelDirectoryCatalogSummary = withContext(Dispatchers.IO) {
-        mutex.withLock { ensureIndexedLocked() }
-    }
+    // The bundled directory asset is immutable for the lifetime of the process,
+    // so remember that the one-time import already happened. This lets the hot
+    // query path skip a COUNT(*) + summary() aggregate on every call.
+    @Volatile private var directoryIndexed = false
 
-    suspend fun syncRankedArchive(snapshot: Snapshot): ModelDirectoryCatalogSummary = withContext(Dispatchers.IO) {
+    suspend fun ensureIndexed(): ModelDirectoryCatalogSummary = withContext(Dispatchers.IO) {
         mutex.withLock {
-            ensureIndexedLocked()
-            val snapshotIdentity = "${snapshot.revision}:${snapshot.generatedAt}:${snapshot.models.size}:${snapshot.entriesByBoard.values.sumOf { it.size }}"
-            val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-            if (preferences.getString(SNAPSHOT_VERSION_KEY, null) != snapshotIdentity) {
-                database.withTransaction {
-                    dao.clearSource("ranked")
-                    snapshotCatalogEntityBatches(snapshot, BATCH_SIZE).forEach { batch -> dao.insertAll(batch) }
-                }
-                preferences.edit().putString(SNAPSHOT_VERSION_KEY, snapshotIdentity).apply()
-            }
+            ensureDirectoryIndexedLocked()
             dao.summary()
         }
     }
 
+    suspend fun syncRankedArchive(snapshot: Snapshot): ModelDirectoryCatalogSummary = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            syncRankedArchiveLocked(snapshot)
+            dao.summary()
+        }
+    }
+
+    /**
+     * Sync the ranked rows without paying for the summary aggregate. Used on hot
+     * paths (e.g. the model overview re-querying on every filter change) where
+     * the summary itself is not needed.
+     */
+    suspend fun ensureRankedSynced(snapshot: Snapshot) = withContext(Dispatchers.IO) {
+        mutex.withLock { syncRankedArchiveLocked(snapshot) }
+    }
+
     suspend fun summary(): ModelDirectoryCatalogSummary = withContext(Dispatchers.IO) {
-        mutex.withLock { ensureIndexedLocked() }
+        mutex.withLock {
+            ensureDirectoryIndexedLocked()
+            dao.summary()
+        }
     }
 
     suspend fun yearCounts(filter: ModelDirectoryCatalogFilter): List<ModelDirectoryYearCount> = withContext(Dispatchers.IO) {
@@ -224,14 +235,30 @@ class ModelDirectoryCatalogStore(context: Context) {
         dao.findBySlug(slug)
     }
 
-    private suspend fun ensureIndexedLockedOnIo(): ModelDirectoryCatalogSummary =
-        mutex.withLock { ensureIndexedLocked() }
+    private suspend fun ensureIndexedLockedOnIo() {
+        mutex.withLock { ensureDirectoryIndexedLocked() }
+    }
 
-    private suspend fun ensureIndexedLocked(): ModelDirectoryCatalogSummary {
+    private suspend fun syncRankedArchiveLocked(snapshot: Snapshot) {
+        ensureDirectoryIndexedLocked()
+        val snapshotIdentity = "${snapshot.revision}:${snapshot.generatedAt}:${snapshot.models.size}:${snapshot.entriesByBoard.values.sumOf { it.size }}"
+        val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        if (preferences.getString(SNAPSHOT_VERSION_KEY, null) != snapshotIdentity) {
+            database.withTransaction {
+                dao.clearSource("ranked")
+                snapshotCatalogEntityBatches(snapshot, BATCH_SIZE).forEach { batch -> dao.insertAll(batch) }
+            }
+            preferences.edit().putString(SNAPSHOT_VERSION_KEY, snapshotIdentity).apply()
+        }
+    }
+
+    private suspend fun ensureDirectoryIndexedLocked() {
+        if (directoryIndexed) return
         val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val currentCount = dao.totalEntries()
         if (preferences.getString(VERSION_KEY, null) == ASSET_VERSION && currentCount > 0) {
-            return dao.summary()
+            directoryIndexed = true
+            return
         }
 
         val imported = database.withTransaction {
@@ -274,7 +301,7 @@ class ModelDirectoryCatalogStore(context: Context) {
         }
         preferences.edit().putString(VERSION_KEY, ASSET_VERSION).apply()
         check(dao.totalEntries() == imported)
-        return dao.summary()
+        directoryIndexed = true
     }
 
     private fun Set<String>.toFlag(): Int = if (isEmpty()) 0 else 1

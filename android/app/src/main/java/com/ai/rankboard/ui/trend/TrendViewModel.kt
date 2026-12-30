@@ -67,6 +67,7 @@ class TrendViewModel(
     }
 
     private suspend fun loadData() {
+            repository.ensureHistoryLoaded()
             val usageBoard = repository.boards().firstOrNull { it.dimension == "usage" }
             val usageEntries = usageBoard?.let {
                 repository.page(it.slug, "rank", null, emptySet(), emptySet(), 1000, 0)?.entries

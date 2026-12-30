@@ -29,6 +29,11 @@ class LeaderboardRepository(
 
     fun historyByBoard(): Map<String, List<BoardHistoryDto>> = local.historyByBoard()
 
+    /** Loads the deferred historical captures if the startup snapshot omitted them. */
+    suspend fun ensureHistoryLoaded() {
+        snapshotStore?.ensureHistoryLoaded()
+    }
+
     fun usageRanking(): UsageRankingDto? = local.usageRanking()
 
     fun news(): NewsDto? = local.news()

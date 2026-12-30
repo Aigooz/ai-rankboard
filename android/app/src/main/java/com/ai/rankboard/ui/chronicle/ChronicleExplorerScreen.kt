@@ -13,27 +13,31 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ai.rankboard.RankboardApp
@@ -57,8 +62,11 @@ import com.ai.rankboard.data.ModelRegion
 import com.ai.rankboard.data.ModelDirectory
 import com.ai.rankboard.data.ModelDirectoryCatalogFilter
 import com.ai.rankboard.data.ModelDirectoryCatalogGroup
+import com.ai.rankboard.data.ModelDirectoryFamilyCount
 import com.ai.rankboard.data.ModelDirectoryMonthVendorCount
+import com.ai.rankboard.data.ModelDirectoryRegionCount
 import com.ai.rankboard.data.ModelDirectoryVendorCount
+import com.ai.rankboard.data.ModelDirectoryYearMonthCount
 import com.ai.rankboard.data.BoardDto
 import com.ai.rankboard.data.UNKNOWN_RELEASE_YEAR
 import com.ai.rankboard.data.normalizeModelDirectoryCatalogSource
@@ -72,7 +80,10 @@ import com.ai.rankboard.ui.common.isSafeBrowserUrl
 import com.ai.rankboard.ui.common.openUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,11 +119,11 @@ private fun RoomCatalogExplorerScreen(
         "${snapshot.generatedAt}:${snapshot.revision}:${snapshot.models.size}:${snapshot.entriesByBoard.values.sumOf { it.size }}"
     }
     var filter by remember(mode) { mutableStateOf(OverviewFilter(mode = mode)) }
+    var debouncedQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var total by remember { mutableStateOf(0) }
     var facetTotal by remember { mutableStateOf(0) }
-    var years by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var monthsByYear by remember { mutableStateOf<Map<Int, List<ChronicleMonthBucket>>>(emptyMap()) }
     var unknownDateBucket by remember { mutableStateOf<ChronicleMonthBucket?>(null) }
     var vendors by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
@@ -133,7 +144,7 @@ private fun RoomCatalogExplorerScreen(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     fun dbFilter(year: Int? = filter.year, month: Int? = filter.month) = ModelDirectoryCatalogFilter(
-        query = filter.query,
+        query = debouncedQuery,
         vendors = filter.vendors,
         families = filter.families.map { it.name }.toSet(),
         region = filter.region,
@@ -142,33 +153,62 @@ private fun RoomCatalogExplorerScreen(
         source = normalizeModelDirectoryCatalogSource(filter.source),
     )
 
-    LaunchedEffect(snapshotIdentity, filter.mode, filter.query, filter.vendors, filter.families, filter.region, filter.source, filter.year, filter.month, filter.unknownDateOnly) {
+    // Debounce text search so each keystroke doesn't fan out into a dozen
+    // aggregate queries; non-text filters still apply immediately.
+    LaunchedEffect(filter.query) {
+        if (filter.query == debouncedQuery) return@LaunchedEffect
+        if (filter.query.isNotEmpty()) delay(220)
+        debouncedQuery = filter.query
+    }
+
+    LaunchedEffect(snapshotIdentity, filter.mode, debouncedQuery, filter.vendors, filter.families, filter.region, filter.source, filter.year, filter.month, filter.unknownDateOnly) {
         loading = true
         failed = false
         expandedSlug = null
         collapsedSections = emptySet()
         try {
-            app.modelDirectoryCatalogStore.syncRankedArchive(snapshot)
+            app.modelDirectoryCatalogStore.ensureRankedSynced(snapshot)
             val facet = dbFilter(null, null)
             val vendorFacet = facet.copy(vendors = emptySet())
             val familyFacet = facet.copy(families = emptySet())
             val regionFacet = facet.copy(region = ModelRegion.ALL)
-            val yearMonthRows = app.modelDirectoryCatalogStore.yearMonthCounts(facet)
-            val monthVendorRows = app.modelDirectoryCatalogStore.monthVendorCounts(facet)
-            val unknownDateCount = app.modelDirectoryCatalogStore.unknownDateCount(facet)
-            val unknownVendors = app.modelDirectoryCatalogStore.unknownDateVendorCounts(facet)
-            val vendorOptions = app.modelDirectoryCatalogStore.vendorCounts(vendorFacet)
-            val familyRows = app.modelDirectoryCatalogStore.familyCounts(familyFacet)
-            val regionRows = app.modelDirectoryCatalogStore.regionCounts(regionFacet)
-            total = app.modelDirectoryCatalogStore.filteredCount(dbFilter())
-            facetTotal = app.modelDirectoryCatalogStore.filteredCount(regionFacet)
+            val fullFilter = dbFilter()
+            val store = app.modelDirectoryCatalogStore
+            // These facet aggregates are independent reads; run them together so
+            // a filter change costs one round-trip instead of nine sequential scans.
+            val aggregates = coroutineScope {
+                val yearMonth = async { store.yearMonthCounts(facet) }
+                val monthVendor = async { store.monthVendorCounts(facet) }
+                val unknownDateDeferred = async { store.unknownDateCount(facet) }
+                val unknownVendorsDeferred = async { store.unknownDateVendorCounts(facet) }
+                val vendorOptionsDeferred = async { store.vendorCounts(vendorFacet) }
+                val familiesDeferred = async { store.familyCounts(familyFacet) }
+                val regionsDeferred = async { store.regionCounts(regionFacet) }
+                val totalDeferred = async { store.filteredCount(fullFilter) }
+                val facetTotalDeferred = async { store.filteredCount(regionFacet) }
+                FacetAggregates(
+                    yearMonth = yearMonth.await(),
+                    monthVendor = monthVendor.await(),
+                    unknownDateCount = unknownDateDeferred.await(),
+                    unknownVendors = unknownVendorsDeferred.await(),
+                    vendorOptions = vendorOptionsDeferred.await(),
+                    families = familiesDeferred.await(),
+                    regions = regionsDeferred.await(),
+                    total = totalDeferred.await(),
+                    facetTotal = facetTotalDeferred.await(),
+                )
+            }
+            val yearMonthRows = aggregates.yearMonth
+            val monthVendorRows = aggregates.monthVendor
+            val unknownDateCount = aggregates.unknownDateCount
+            val unknownVendors = aggregates.unknownVendors
+            val vendorOptions = aggregates.vendorOptions
+            val familyRows = aggregates.families
+            val regionRows = aggregates.regions
+            total = aggregates.total
+            facetTotal = aggregates.facetTotal
             val yearCountMap = yearMonthRows.groupBy { it.year }
                 .mapValues { (_, rows) -> rows.sumOf { it.modelCount } }
-            val currentYear = java.time.Year.now().value
-            years = yearCountMap.keys.minOrNull()?.let { firstYear ->
-                val lastYear = maxOf(currentYear, yearCountMap.keys.maxOrNull() ?: currentYear)
-                (firstYear..maxOf(firstYear, lastYear)).associateWith { yearCountMap[it] ?: 0 }
-            }.orEmpty()
             val vendorCountsByMonth = monthVendorRows.groupBy { it.year to it.month }
                 .mapValues { (_, rows) -> rows.map(ModelDirectoryMonthVendorCount::toPair) }
             val monthBuckets = yearMonthRows.map { row ->
@@ -250,23 +290,24 @@ private fun RoomCatalogExplorerScreen(
 
     val selectedMonths = filter.year?.let { monthsByYear[it].orEmpty() }.orEmpty()
     val selectedMonth = selectedMonths.firstOrNull { it.month == filter.month }
-    val earliestMonth = monthsByYear.values.flatten()
-        .filter { it.year != null && it.month != null }
-        .minWithOrNull(compareBy<ChronicleMonthBucket> { it.year }.thenBy { it.month })
-    val allTimeMonths = (monthsByYear.values.flatten() + listOfNotNull(unknownDateBucket)).sortedWith(
-        compareByDescending<ChronicleMonthBucket> { it.year ?: Int.MIN_VALUE }
-            .thenByDescending { it.month ?: 0 },
-    )
+    val allTimeMonths = remember(monthsByYear, unknownDateBucket) {
+        (monthsByYear.values.flatten() + listOfNotNull(unknownDateBucket)).sortedWith(
+            compareByDescending<ChronicleMonthBucket> { it.year ?: Int.MIN_VALUE }
+                .thenByDescending { it.month ?: 0 },
+        )
+    }
     val selectedFamily = filter.families.singleOrNull()
     val selectedVendor = filter.vendors.singleOrNull()
-    val sectionCounts = when (filter.mode) {
-        ChronicleMode.VENDORS -> vendorFacets.toMap()
-        ChronicleMode.REGIONS -> mapOf(
-            "国内" to (regions[ModelRegion.DOMESTIC] ?: 0),
-            "国外" to (regions[ModelRegion.INTERNATIONAL] ?: 0),
-            "地区未知" to (regions[ModelRegion.ALL] ?: 0),
-        )
-        else -> emptyMap()
+    val sectionCounts = remember(filter.mode, vendorFacets, regions) {
+        when (filter.mode) {
+            ChronicleMode.VENDORS -> vendorFacets.toMap()
+            ChronicleMode.REGIONS -> mapOf(
+                "国内" to (regions[ModelRegion.DOMESTIC] ?: 0),
+                "国外" to (regions[ModelRegion.INTERNATIONAL] ?: 0),
+                "地区未知" to (regions[ModelRegion.ALL] ?: 0),
+            )
+            else -> emptyMap()
+        }
     }
     val hasFilters = filter.query.isNotBlank() || filter.vendors.isNotEmpty() || filter.families.isNotEmpty() ||
         filter.region != ModelRegion.ALL || filter.year != null || filter.month != null || filter.unknownDateOnly ||
@@ -275,20 +316,48 @@ private fun RoomCatalogExplorerScreen(
     Scaffold(topBar = { MobilePageHeader(eyebrow = "MODEL HISTORY", title = "模型总览", compact = true) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             ExplorerModeTabs(filter.mode) { filter = filter.copy(mode = it, year = null, month = null, unknownDateOnly = false) }
-            SearchField(filter.query, { filter = filter.copy(query = it, year = null, month = null) }, "搜索模型、厂商或系列", Modifier.padding(horizontal = 16.dp))
+            SearchField(filter.query, { filter = filter.copy(query = it, year = null, month = null) }, "搜索模型、厂商或系列", Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             if (hasFilters) ActiveFilterChips(filter) { filter = it }
             OverviewFilterBar(vendors, families, regions, facetTotal, filter.vendors, filter.families, { vendorPickerOpen = true }, { familyPickerOpen = true }, filter.region) { filter = filter.copy(region = it, year = null, month = null) }
-            if (filter.mode == ChronicleMode.TIMELINE && !filter.unknownDateOnly) {
-                YearRail(years, filter.year) { filter = filter.copy(year = it, month = null, unknownDateOnly = false) }
-                if (filter.year != null) MonthGrid(filter.year!!, selectedMonths, filter.month) { filter = filter.copy(month = it, unknownDateOnly = false) }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${selectedMonth?.modelCount ?: if (filter.year != null) selectedMonths.sumOf { it.modelCount } else total} 个模型", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Box {
-                    TextButton({ sourceMenuOpen = true }) { Text(filter.source); Icon(Icons.Filled.ExpandMore, null) }
-                    DropdownMenu(sourceMenuOpen, { sourceMenuOpen = false }) {
-                        listOf(EXPLORER_ALL_SOURCES, "榜单档案", "API 目录").forEach { source -> DropdownMenuItem({ Text(source) }, { sourceMenuOpen = false; filter = filter.copy(source = source, year = null, month = null) }) }
+            val displayedTotal = selectedMonth?.modelCount
+                ?: if (filter.year != null) selectedMonths.sumOf { it.modelCount } else total
+            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = String.format(Locale.ROOT, "%,d 个模型", displayedTotal),
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            modifier = Modifier.clickable { sourceMenuOpen = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                filter.source,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                Icons.Filled.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
+                    if (filter.mode == ChronicleMode.TIMELINE && filter.year == null && !filter.unknownDateOnly) {
+                        TextButton(
+                            onClick = { jumpPickerOpen = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("按月跳转", modifier = Modifier.padding(start = 4.dp))
+                        }
+                    }
+                }
+                DropdownMenu(sourceMenuOpen, { sourceMenuOpen = false }) {
+                    listOf(EXPLORER_ALL_SOURCES, "榜单档案", "API 目录").forEach { source -> DropdownMenuItem({ Text(source) }, { sourceMenuOpen = false; filter = filter.copy(source = source, year = null, month = null) }) }
                 }
             }
             when {
@@ -308,7 +377,7 @@ private fun RoomCatalogExplorerScreen(
                     onToggleModel = { expandedSlug = if (expandedSlug == it) null else it },
                     onOpenModel = onOpenModel,
                 )
-                filter.mode == ChronicleMode.TIMELINE && filter.year == null && !filter.unknownDateOnly -> LegacyCatalogAllTimeList(groups, allTimeMonths, earliestMonth, unknownDateBucket, total, hasMore, loadingMore, ::loadMore, { jumpPickerOpen = true }, { year, month -> filter = filter.copy(year = year, month = month, unknownDateOnly = false) }, { filter = filter.copy(year = null, month = null, unknownDateOnly = true) }, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
+                filter.mode == ChronicleMode.TIMELINE && filter.year == null && !filter.unknownDateOnly -> LegacyCatalogAllTimeList(groups, allTimeMonths, hasMore, loadingMore, ::loadMore, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
                 filter.mode == ChronicleMode.TIMELINE && filter.month != null -> CatalogMonthList(filter.year!!, filter.month!!, selectedMonth?.modelCount ?: total, selectedMonth?.vendorSummary.orEmpty().toMap(), groups, hasMore, loadingMore, ::loadMore, collapsedSections, { collapsedSections = collapsedSections.toggle(it) }, expandedSlug, { expandedSlug = if (expandedSlug == it) null else it }, onOpenModel)
                 filter.mode == ChronicleMode.TIMELINE && filter.year != null -> MonthChooserList(selectedMonths, { filter = filter.copy(month = it) })
                 filter.mode == ChronicleMode.VENDORS && (selectedFamily != null || selectedVendor != null) -> FamilyEvolutionList(
@@ -351,6 +420,19 @@ private fun RoomCatalogExplorerScreen(
 }
 
 private const val ROOM_PAGE_SIZE = 50
+
+/** Bundle of the independent facet aggregates loaded together for one filter. */
+private data class FacetAggregates(
+    val yearMonth: List<ModelDirectoryYearMonthCount>,
+    val monthVendor: List<ModelDirectoryMonthVendorCount>,
+    val unknownDateCount: Int,
+    val unknownVendors: List<ModelDirectoryVendorCount>,
+    val vendorOptions: List<ModelDirectoryVendorCount>,
+    val families: List<ModelDirectoryFamilyCount>,
+    val regions: List<ModelDirectoryRegionCount>,
+    val total: Int,
+    val facetTotal: Int,
+)
 
 private fun ModelDirectoryVendorCount.toPair(): Pair<String, Int> = vendorLabel to modelCount
 private fun ModelDirectoryMonthVendorCount.toPair(): Pair<String, Int> = vendorLabel to modelCount
@@ -395,15 +477,9 @@ private fun catalogGroup(value: ModelDirectoryCatalogGroup): ChronicleGroup {
 private fun LegacyCatalogAllTimeList(
     groups: List<ChronicleGroup>,
     monthStats: List<ChronicleMonthBucket>,
-    earliestMonth: ChronicleMonthBucket?,
-    unknownDateBucket: ChronicleMonthBucket?,
-    total: Int,
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
-    onOpenJumpPicker: () -> Unit,
-    onSelectMonth: (Int, Int) -> Unit,
-    onOpenUnknownDates: () -> Unit,
     expandedModelSlug: String?,
     onToggleModel: (String) -> Unit,
     onOpenModel: (String) -> Unit,
@@ -416,50 +492,21 @@ private fun LegacyCatalogAllTimeList(
             loaded.copy(countOverride = stats.modelCount, vendorSummaryOverride = stats.vendorSummary)
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 20.dp),
-        ) {
-            item(key = "catalog-origin") {
-                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    earliestMonth?.let { month ->
-                        AppCard(Modifier.fillMaxWidth().clickable {
-                            val year = month.year ?: return@clickable
-                            val monthNumber = month.month ?: return@clickable
-                            onSelectMonth(year, monthNumber)
-                        }) {
-                            Column(Modifier.padding(12.dp)) {
-                                MobileEyebrow("最早可信发布日期")
-                                Text("${month.label} · ${month.modelCount} 个模型", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    unknownDateBucket?.let { bucket ->
-                        AppCard(Modifier.fillMaxWidth().clickable(onClick = onOpenUnknownDates)) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                MobileEyebrow("发布日期待核实")
-                                Text("$UNKNOWN_YEAR · ${bucket.modelCount} 个模型", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text(bucket.vendorSummary.take(4).joinToString(" · ") { "${it.first} ${it.second}" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                    TextButton(onClick = onOpenJumpPicker) { Text("按年月快速跳转") }
-                    Text("已加载 ${groups.size} / $total 个模型", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
+    ) {
+        months.forEach { month ->
+            stickyHeader(key = "catalog-sticky-${month.key}") { MonthStickyHeader(month) }
+            items(month.groups, key = { "catalog-${month.key}-${it.canonical.model.slug}" }) { group ->
+                ChronicleModelRow(group, expandedModelSlug, onToggleModel, onOpenModel)
             }
-            months.forEach { month ->
-                stickyHeader(key = "catalog-sticky-${month.key}") { MonthStickyHeader(month) }
-                items(month.groups, key = { "catalog-${month.key}-${it.canonical.model.slug}" }) { group ->
-                    ChronicleModelRow(group, expandedModelSlug, onToggleModel, onOpenModel)
-                }
-            }
-            if (hasMore) {
-                item(key = "catalog-load-more") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                        if (loadingMore) CircularProgressIndicator(Modifier.size(26.dp)) else TextButton(onClick = onLoadMore) { Text("加载更多") }
-                    }
+        }
+        if (hasMore) {
+            item(key = "catalog-load-more") {
+                Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                    if (loadingMore) CircularProgressIndicator(Modifier.size(26.dp)) else TextButton(onClick = onLoadMore) { Text("加载更多") }
                 }
             }
         }
@@ -916,24 +963,27 @@ fun LegacyChronicleExplorerScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExplorerModeTabs(selected: ChronicleMode, onSelect: (ChronicleMode) -> Unit) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    val modes = ChronicleMode.entries
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        items(ChronicleMode.entries, key = { "mode-${it.name}" }) { mode ->
-            val (label, icon) = when (mode) {
-                ChronicleMode.TIMELINE -> "时间线" to Icons.Filled.History
-                ChronicleMode.VENDORS -> "厂商 / 系列" to Icons.Filled.Business
-                ChronicleMode.REGIONS -> "国内 / 国外" to Icons.Filled.Public
+        modes.forEachIndexed { index, mode ->
+            val label = when (mode) {
+                ChronicleMode.TIMELINE -> "时间线"
+                ChronicleMode.VENDORS -> "厂商系列"
+                ChronicleMode.REGIONS -> "地区"
             }
-            FilterChip(
+            SegmentedButton(
                 selected = selected == mode,
                 onClick = { onSelect(mode) },
-                label = { Text(label) },
-                leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp)) },
-            )
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                icon = {},
+            ) {
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -974,6 +1024,48 @@ private fun ActiveFilterChips(filter: OverviewFilter, onChange: (OverviewFilter)
 }
 
 @Composable
+private fun CatalogFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingChevron: Boolean = false,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        border = null,
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            selectedLabelColor = MaterialTheme.colorScheme.primary,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedTrailingIconColor = MaterialTheme.colorScheme.primary,
+        ),
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingIcon = if (trailingChevron) {
+            {
+                Icon(
+                    imageVector = Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else null,
+    )
+}
+
+@Composable
 private fun OverviewFilterBar(
     vendors: List<Pair<String, Int>>,
     families: Map<ModelFamily, Int>,
@@ -987,21 +1079,23 @@ private fun OverviewFilterBar(
     onSelectRegion: (ModelRegion) -> Unit,
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "overview-filter-vendors") {
-            FilterChip(
+            CatalogFilterChip(
+                label = if (selectedVendors.isEmpty()) "厂商 ${vendors.size}" else "厂商 ${selectedVendors.size}",
                 selected = selectedVendors.isNotEmpty(),
                 onClick = onOpenAllVendors,
-                label = { Text(if (selectedVendors.isEmpty()) "厂商 ${vendors.size}" else "厂商 ${selectedVendors.size}") },
+                trailingChevron = true,
             )
         }
         item(key = "overview-filter-families") {
-            FilterChip(
+            CatalogFilterChip(
+                label = if (selectedFamilies.isEmpty()) "系列 ${families.size}" else "系列 ${selectedFamilies.size}",
                 selected = selectedFamilies.isNotEmpty(),
                 onClick = onOpenFamilies,
-                label = { Text(if (selectedFamilies.isEmpty()) "系列 ${families.size}" else "系列 ${selectedFamilies.size}") },
+                trailingChevron = true,
             )
         }
         listOf(ModelRegion.ALL, ModelRegion.DOMESTIC, ModelRegion.INTERNATIONAL).forEach { region ->
@@ -1010,10 +1104,14 @@ private fun OverviewFilterBar(
                     ModelRegion.ALL -> total
                     else -> regions[region] ?: 0
                 }
-                FilterChip(
+                CatalogFilterChip(
+                    label = if (region == ModelRegion.ALL) {
+                        region.label
+                    } else {
+                        "${region.label} ${String.format(Locale.ROOT, "%,d", count)}"
+                    },
                     selected = selectedRegion == region,
                     onClick = { onSelectRegion(region) },
-                    label = { Text("${region.label} ${String.format(Locale.ROOT, "%,d", count)}") },
                 )
             }
         }
@@ -1024,13 +1122,17 @@ private fun OverviewFilterBar(
 private fun YearRail(years: Map<Int, Int>, selectedYear: Int?, onSelect: (Int?) -> Unit) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "year-all") {
-            FilterChip(selectedYear == null, { onSelect(null) }, label = { Text("全部时间") })
+            CatalogFilterChip(label = "全部时间", selected = selectedYear == null, onClick = { onSelect(null) })
         }
         items(years.entries.toList().sortedBy { it.key }, key = { "year-${it.key}" }) { (year, count) ->
-            FilterChip(selectedYear == year, { onSelect(if (selectedYear == year) null else year) }, label = { Text("$year · $count") })
+            CatalogFilterChip(
+                label = "$year · $count",
+                selected = selectedYear == year,
+                onClick = { onSelect(if (selectedYear == year) null else year) },
+            )
         }
     }
 }
@@ -1212,7 +1314,11 @@ private fun MonthStickyHeader(month: ChronicleMonthBucket) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(month.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text("${month.modelCount} 个模型 · ${month.vendorCount} 家厂商", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "${month.modelCount} 个模型 · ${month.vendorCount} 家厂商",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1427,7 +1533,13 @@ private fun ChronicleModelRow(
                 Text(listOfNotNull(record.date?.toString() ?: UNKNOWN_YEAR, vendor).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val score = record.results.firstNotNullOfOrNull { it.score }
-            if (score != null) Text(formatChronicleNumber(score), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            if (score != null) Text(
+                text = formatChronicleNumber(score),
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(min = 52.dp),
+            )
             IconButton(onClick = { onToggleModel(record.model.slug) }) {
                 Icon(
                     Icons.Filled.ExpandMore,

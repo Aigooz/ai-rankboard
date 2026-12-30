@@ -110,6 +110,8 @@ internal fun snapshotPayloadRevisionMatchesManifest(
 
 class SnapshotStore(private val context: Context) {
     private val refreshMutex = Mutex()
+    private val initialLoadMutex = Mutex()
+    private val historyLoadMutex = Mutex()
     private val prefs = context.getSharedPreferences("snapshot_checks", Context.MODE_PRIVATE)
     private val _checkState = MutableStateFlow(SnapshotCheckState(checkedAt = prefs.getLong("checked_at", 0L)))
     val checkState: StateFlow<SnapshotCheckState> = _checkState.asStateFlow()
@@ -135,11 +137,25 @@ class SnapshotStore(private val context: Context) {
     @Volatile
     private var verified = true
 
-    private val _snapshot = MutableStateFlow(initialSnapshot())
+    // The bundled snapshot is several MB of JSON. Parsing it eagerly in the
+    // constructor (which runs on the main thread during Application.onCreate)
+    // blocks the first frame, so start empty and load it on IO instead.
+    private val _snapshot = MutableStateFlow(Snapshot())
     private val publishedSnapshot = AtomicReference(BoardCacheIdentity(0L, _snapshot.value))
     val snapshot: Snapshot get() = publishedSnapshot.get().snapshot
     val snapshotGeneration: Long get() = publishedSnapshot.get().generation
     val snapshotFlow: StateFlow<Snapshot> = _snapshot.asStateFlow()
+
+    private val _ready = MutableStateFlow(false)
+    /** True once the initial snapshot has loaded (or failed), so the UI can leave the splash. */
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+    @Volatile private var initialLoadCompleted = false
+    @Volatile private var historyResolved = false
+
+    // Raw snapshot bytes kept so the heavy history section can be parsed on demand
+    // without re-reading disk. The core load skips it to cut cold-start parse time.
+    @Volatile private var retainedBytes: ByteArray? = null
+
     internal fun snapshotCacheIdentity(): BoardCacheIdentity = publishedSnapshot.get()
 
     val isDownloaded: Boolean get() = jsonFile.exists() && hashFile.exists()
@@ -171,6 +187,58 @@ class SnapshotStore(private val context: Context) {
         _snapshot.value = data
     }
 
+    /**
+     * Loads the bundled/downloaded snapshot off the main thread. Safe to call
+     * from any coroutine context; concurrent callers share a single load. Only
+     * publishes the parsed snapshot if no newer one (e.g. a background refresh)
+     * has already been installed.
+     */
+    suspend fun ensureInitialLoaded() {
+        if (initialLoadCompleted) return
+        initialLoadMutex.withLock {
+            if (initialLoadCompleted) return
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { initialSnapshot() }.getOrDefault(Snapshot())
+            }
+            historyResolved = loaded.historyByBoard != null
+            val current = publishedSnapshot.get()
+            if (current.generation == 0L) {
+                val next = BoardCacheIdentity(1L, loaded)
+                if (publishedSnapshot.compareAndSet(current, next)) {
+                    _snapshot.value = loaded
+                }
+            }
+            initialLoadCompleted = true
+            _ready.value = true
+        }
+    }
+
+    /**
+     * Parses the heavy [historyByBoard] section on demand (only the Trend screen
+     * needs it). The core snapshot published at startup omits it so first paint
+     * is not blocked by several MB of historical captures. Republishing a copy
+     * keeps revision/generatedAt stable, so list screens do not recompute.
+     */
+    suspend fun ensureHistoryLoaded() {
+        ensureInitialLoaded()
+        if (historyResolved) return
+        historyLoadMutex.withLock {
+            if (historyResolved) return
+            val bytes = retainedBytes
+            val history = if (bytes == null) null else withContext(Dispatchers.IO) {
+                runCatching { parseHistoryOnly(bytes) }.getOrNull()
+            }
+            if (history != null) {
+                val currentSnapshot = publishedSnapshot.get().snapshot
+                if (currentSnapshot.historyByBoard == null) {
+                    publishSnapshot(currentSnapshot.copy(historyByBoard = history))
+                }
+            }
+            historyResolved = true
+            retainedBytes = null
+        }
+    }
+
     suspend fun refresh(
         url: String,
         allowOlderRevision: Boolean = false,
@@ -180,6 +248,8 @@ class SnapshotStore(private val context: Context) {
             return SnapshotUpdateResult(SnapshotUpdateStatus.SKIPPED, "未配置远端快照地址")
         }
 
+        // Compare revisions against the real snapshot, never the empty placeholder.
+        ensureInitialLoaded()
         return refreshMutex.withLock {
             refreshUnderLock(url, allowOlderRevision, recordCheckOnFailure)
         }
@@ -583,6 +653,8 @@ class SnapshotStore(private val context: Context) {
         sourceIdentity?.let { editor.putString(PREF_SNAPSHOT_SOURCE_KEY, it) }
         editor.apply()
         verified = true
+        retainedBytes = jsonBytes
+        historyResolved = parsed.historyByBoard != null
         publishSnapshot(parsed)
         return SnapshotUpdateResult(
             SnapshotUpdateStatus.UPDATED,
@@ -665,7 +737,8 @@ class SnapshotStore(private val context: Context) {
             }.takeIf(::isSha256)
         }.getOrNull()
         verified = expectedHash != null && verify(bytes, expectedHash)
-        return parse(bytes)
+        retainedBytes = bytes
+        return parseStartup(bytes)
             ?.takeIf { snapshotValidationError(it) == null }
             ?: Snapshot()
     }
@@ -685,7 +758,8 @@ class SnapshotStore(private val context: Context) {
                 verified = false
                 null
             } else {
-                parse(bytes)?.takeIf { snapshotValidationError(it) == null }
+                retainedBytes = bytes
+                parseStartup(bytes)?.takeIf { snapshotValidationError(it) == null }
             }
         }.getOrNull().also {
             if (it == null) {
@@ -699,6 +773,22 @@ class SnapshotStore(private val context: Context) {
     private fun parse(bytes: ByteArray): Snapshot? = runCatching {
         gson.fromJson(bytes.decodeToString(), Snapshot::class.java)
     }.getOrNull()
+
+    /**
+     * Startup parse: skip the heavy history section, but only trust the streaming
+     * result when it validates. Otherwise fall back to a full parse so a parser
+     * regression can never produce a silently empty snapshot.
+     */
+    private fun parseStartup(bytes: ByteArray): Snapshot? {
+        val core = parseCoreSnapshot(bytes)
+        if (core != null && snapshotValidationError(core) == null) return core
+        return parse(bytes)
+    }
+
+    private fun parseCoreSnapshot(bytes: ByteArray): Snapshot? = parseSnapshotCore(gson, bytes)
+
+    private fun parseHistoryOnly(bytes: ByteArray): Map<String, List<BoardHistoryDto>>? =
+        parseSnapshotHistory(gson, bytes)
 
     private fun currentHash(): String? = runCatching {
         parseHash(hashFile.readText(Charsets.US_ASCII))
@@ -770,6 +860,7 @@ class SnapshotStore(private val context: Context) {
     }
 
     suspend fun refreshIfDue(url: String, intervalHours: Int = 1): SnapshotUpdateResult {
+        ensureInitialLoaded()
         return refreshMutex.withLock {
             if (!isCheckDue(prefs.getLong("checked_at", 0L), intervalHours)) {
                 return@withLock SnapshotUpdateResult(
@@ -792,6 +883,7 @@ class SnapshotStore(private val context: Context) {
         url: String,
         minIntervalMinutes: Int = FOREGROUND_CHECK_MINUTES,
     ): SnapshotUpdateResult {
+        ensureInitialLoaded()
         return refreshMutex.withLock {
             // Read and stamp the interval while holding the mutex. Otherwise
             // concurrent resumes can all pass the stale check and queue

@@ -27,6 +27,7 @@ class RankboardApp : Application() {
     val modelDirectoryCatalogStore by lazy { ModelDirectoryCatalogStore(this) }
 
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val repository by lazy {
         LeaderboardRepository(
@@ -41,6 +42,9 @@ class RankboardApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Parse the multi-MB snapshot off the main thread so the first frame
+        // (splash) appears immediately instead of after a blocking JSON parse.
+        startupScope.launch { snapshotStore.ensureInitialLoaded() }
         val settings = settingsStore.settings.value
         snapshotStore.scheduleDailyUpdate(
             settings.snapshotUrl.ifBlank { BuildConfig.SNAPSHOT_URL },
