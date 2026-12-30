@@ -27,4 +27,4 @@ python -m unittest discover -s tests -t .
 
 ## Pull Request
 
-说明修改原因、影响平台、测试结果；界面改动附截图。不要提交私钥、令牌、数据库、构建产物和本地配置。版本号与正式发布由维护者统一处理，发布流程见 [RELEASING](docs/RELEASING.md)。涉及安全问题请先阅读 [SECURITY](SECURITY.md)，不要在公开 Issue 中粘贴凭据。
+说明修改原因、影响平台、测试结果；界面改动附截图。不要提交私钥、令牌、数据库、构建产物和本地配置。版本号严格遵循 SemVer `MAJOR.MINOR.PATCH`，由 Android 构建的 `verifySemanticVersion` 任务和发布脚本强制校验，不要手写 `versionName`/`versionCode`；版本号与正式发布由维护者统一处理，发布流程见 [RELEASING](docs/RELEASING.md)。涉及安全问题请先阅读 [SECURITY](SECURITY.md)，不要在公开 Issue 中粘贴凭据。

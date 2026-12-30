@@ -20,8 +20,8 @@ Android 公开版本只使用稳定 SemVer `MAJOR.MINOR.PATCH`，不带 `v`、�
 
 ```kotlin
 val appVersionMajor = 0
-val appVersionMinor = 23
-val appVersionPatch = 0
+val appVersionMinor = 24
+val appVersionPatch = 4
 ```
 
 每次公开版本只能按兼容性递增一个分量，不能跳号、回退或复用：
@@ -37,9 +37,11 @@ versionName = MAJOR.MINOR.PATCH
 versionCode = MAJOR * 1,000,000 + MINOR * 1,000 + PATCH
 ```
 
-当前 `0.23.0` 对应 `23000`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。发布脚本还会检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增，并在发布工作流中对照 GitHub 当前最新正式版再次校验。
+当前 `0.24.4` 对应 `24004`。`MAJOR` 最大为 `2099`，`MINOR` 与 `PATCH` 必须为 `0..999`；`0.0.0` 不允许发布，因为 Android 要求正的 `versionCode`。
 
-iOS 的 `ios/project.yml` 是构建时版本镜像：`MARKETING_VERSION` 必须与 Android SemVer 相同，`CURRENT_PROJECT_VERSION` 必须与 Android `versionCode` 相同。当前即 `0.23.0 / 23000`；`scripts/prepare_release.py` 会同时校验 Android、iOS 和 `CHANGELOG.md`，任一处漂移都会阻止发布。
+这些规则被写死在软件里、无法绕过：Android 构建注册了 `verifySemanticVersion` 任务，`check` 和每个构建的 `preBuild` 都依赖它，版本不是严格 `MAJOR.MINOR.PATCH` 或公式不符时直接让构建失败；`scripts/prepare_release.py` 会严格解析版本、拒绝带 `v`、前导零或预发布后缀的写法，并检查 `CHANGELOG.md` 顶部版本与源码一致、顶部版本相对上一条记录恰好完成一次合法递增；发布工作流还会对照 GitHub 当前最新正式版再次校验递增。
+
+iOS 的 `ios/project.yml` 是构建时版本镜像：`MARKETING_VERSION` 必须与 Android SemVer 相同，`CURRENT_PROJECT_VERSION` 必须与 Android `versionCode` 相同。当前即 `0.24.4 / 24004`；`scripts/prepare_release.py` 会同时校验 Android、iOS 和 `CHANGELOG.md`，任一处漂移都会阻止发布。
 
 ## 1. 准备源代码和签名包
 

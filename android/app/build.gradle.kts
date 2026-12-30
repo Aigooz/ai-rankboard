@@ -1,7 +1,10 @@
 import java.util.Properties
 
 // Public semantic version source of truth. Release tooling reads these literals.
-// Bump exactly one component per release: breaking -> major, feature -> minor, fix -> patch.
+// Strict SemVer is hardcoded here: versionName = MAJOR.MINOR.PATCH, versionCode = formula below.
+// Never hand-write versionName/versionCode elsewhere. Bump exactly one component per release:
+// breaking -> major, feature -> minor, fix -> patch. The verifySemanticVersion task gates
+// every build so this rule cannot be bypassed.
 val appVersionMajor = 0
 val appVersionMinor = 24
 val appVersionPatch = 4
@@ -88,6 +91,31 @@ android {
         buildConfig = true
         compose = true
     }
+}
+
+// Hard-coded Semantic Versioning gate. It runs before every build (preBuild) and as part of
+// `check`, so no artifact can be produced unless the version stays strict MAJOR.MINOR.PATCH.
+val verifySemanticVersion by tasks.registering {
+    group = "verification"
+    description = "Fail the build unless the hard-coded version is strict SemVer MAJOR.MINOR.PATCH."
+    doLast {
+        val semver = Regex("""(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)""")
+        check(semver.matches(appVersionName)) {
+            "Version '$appVersionName' is not strict SemVer MAJOR.MINOR.PATCH"
+        }
+        check(appVersionMajor in 0..2099) { "MAJOR must be within 0..2099" }
+        check(appVersionMinor in 0..999) { "MINOR must be within 0..999" }
+        check(appVersionPatch in 0..999) { "PATCH must be within 0..999" }
+        check(appVersionCode == appVersionMajor * 1_000_000 + appVersionMinor * 1_000 + appVersionPatch) {
+            "versionCode must equal MAJOR*1,000,000 + MINOR*1,000 + PATCH"
+        }
+        check(appVersionCode > 0) { "versionCode must be positive (0.0.0 is not releasable)" }
+        logger.lifecycle("SemVer OK: $appVersionName (versionCode $appVersionCode)")
+    }
+}
+
+tasks.matching { it.name == "check" || it.name == "preBuild" }.configureEach {
+    dependsOn(verifySemanticVersion)
 }
 
 tasks.withType<Test>().configureEach {
